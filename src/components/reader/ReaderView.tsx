@@ -23,6 +23,7 @@ import {
   BookA,
   Copy,
   Send,
+  Menu,
 } from 'lucide-react';
 import {
   AIConfig,
@@ -71,7 +72,7 @@ interface ReaderViewProps {
   onClose: () => void;
 }
 
-type DrawerType = 'none' | 'toc' | 'typography' | 'theme' | 'rules' | 'ai' | 'tts' | 'search' | 'editor';
+type DrawerType = 'none' | 'menu' | 'toc' | 'typography' | 'theme' | 'rules' | 'ai' | 'tts' | 'search' | 'editor';
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
   book,
@@ -127,9 +128,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // TOC selected preview index (click selects, "前往" jumps & closes)
   const [tocSelectedIdx, setTocSelectedIdx] = useState<number>(book.currentChapterIndex || 0);
 
-  // Pull-to-prev / Pull-to-next chapter gesture state
-  const touchStartYRef = useRef<number | null>(null);
-  const [pullHint, setPullHint] = useState<'none' | 'prev' | 'next'>('none');
+  // Sliding continuous multi-chapter window [startIdx, endIdx] so scrolling UP seamlessly shows previous chapter's ending
+  const [loadedRange, setLoadedRange] = useState<[number, number]>(() => {
+    const cur = book.currentChapterIndex || 0;
+    return [Math.max(0, cur - 1), cur + 1];
+  });
+  const pendingScrollTargetRef = useRef<number | null>(book.currentChapterIndex || 0);
+  const prependAdjustRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
 
   // AI Drawer state
   const [aiMessages, setAiMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
@@ -241,11 +246,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const currentChapter = chapters[chapterIdx] || chapters[0];
 
-  // Apply Chinese conversion + Replace Rules + Highlight Rules + Search Highlight to rendered HTML
-  const processedHtml = useMemo(() => {
-    if (!currentChapter) return '';
-    // Clean stray literal "\n" artifacts and excessive empty paragraphs above chapter headings
-    let html = currentChapter.contentHtml
+  // Format any chapter's HTML cleanly (used by both continuous multi-chapter window and vertical mode)
+  const formatChapterHtml = (ch: ChapterItem) => {
+    let html = ch.contentHtml
       .replace(/(\\n){2,}/g, '')
       .replace(/(?:<p>\s*(?:&nbsp;|\s)*<\/p>\s*){2,}/gi, '')
       .replace(/(?:<br\s*\/?>\s*){3,}/gi, '<br/>');
@@ -254,7 +257,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
     for (const rule of replaceRules) {
       if (!rule.enabled || !rule.pattern) continue;
-      // Ignore legacy broken newline replacement rule that inserted literal "\n\n"
       if (rule.id === 'rr_1' && rule.replacement === '\\n\\n') continue;
       try {
         const re = rule.isRegex ? new RegExp(rule.pattern, 'g') : new RegExp(rule.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
@@ -269,7 +271,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const re = hr.isRegex
           ? new RegExp(`(${hr.pattern})`, 'gi')
           : new RegExp(`(${hr.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-        // Replace only text outside HTML tags
         html = html.replace(/(>[^<]+<)/g, (seg) =>
           seg.replace(
             re,
@@ -277,7 +278,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           )
         );
       } catch {
-        // ignore invalid regex
+        // ignore
       }
     }
     if (activeSearchHighlight) {
@@ -294,9 +295,97 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
     }
     return html;
+  };
+
+  // Keep loadedRange clamped when chapters finish loading
+  useEffect(() => {
+    if (chapters.length === 0) return;
+    const clampedCur = Math.max(0, Math.min(chapters.length - 1, chapterIdx));
+    setLoadedRange([Math.max(0, clampedCur - 1), Math.min(chapters.length - 1, clampedCur + 1)]);
+    pendingScrollTargetRef.current = clampedCur;
+  }, [chapters.length]);
+
+  // Adjust scroll position after jump or after prepending an earlier chapter
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+
+    if (prependAdjustRef.current) {
+      const { prevScrollHeight, prevScrollTop } = prependAdjustRef.current;
+      const delta = el.scrollHeight - prevScrollHeight;
+      el.scrollTop = prevScrollTop + delta;
+      prependAdjustRef.current = null;
+      return;
+    }
+
+    if (pendingScrollTargetRef.current !== null) {
+      const targetIdx = pendingScrollTargetRef.current;
+      pendingScrollTargetRef.current = null;
+      window.requestAnimationFrame(() => {
+        const sec = el.querySelector(`[data-chapter-idx="${targetIdx}"]`) as HTMLElement | null;
+        if (sec) {
+          el.scrollTop = Math.max(0, sec.offsetTop - 16);
+        } else {
+          el.scrollTop = 0;
+        }
+      });
+    }
+  }, [loadedRange, chapters]);
+
+  const renderedChapters = useMemo(() => {
+    if (chapters.length === 0) return [];
+    const start = Math.max(0, Math.min(chapters.length - 1, loadedRange[0]));
+    const end = Math.max(start, Math.min(chapters.length - 1, loadedRange[1]));
+    const list: Array<{ idx: number; chapter: ChapterItem; html: string }> = [];
+    for (let i = start; i <= end; i++) {
+      list.push({ idx: i, chapter: chapters[i], html: formatChapterHtml(chapters[i]) });
+    }
+    return list;
+  }, [chapters, loadedRange, readerSettings.chineseConversion, replaceRules, highlightRules, activeSearchHighlight]);
+
+  const processedHtml = useMemo(() => {
+    if (!currentChapter) return '';
+    return formatChapterHtml(currentChapter);
   }, [currentChapter, readerSettings.chineseConversion, replaceRules, highlightRules, activeSearchHighlight]);
 
-  const goToChapter = (nextIdx: number, scrollPosition: 'top' | 'bottom' = 'top') => {
+  const handleContainerScroll = () => {
+    const el = contentRef.current;
+    if (!el || chapters.length === 0 || readerSettings.readingMode === 'vertical-rl') return;
+
+    // 1. Prepend previous chapter smoothly when scrolling near top
+    if (el.scrollTop < 320 && loadedRange[0] > 0 && !prependAdjustRef.current) {
+      prependAdjustRef.current = { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop };
+      setLoadedRange(([s, e]) => [Math.max(0, s - 1), e]);
+    }
+
+    // 2. Append next chapter smoothly when scrolling near bottom
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 420 && loadedRange[1] < chapters.length - 1) {
+      setLoadedRange(([s, e]) => [s, Math.min(chapters.length - 1, e + 1)]);
+    }
+
+    // 3. Track which chapter is currently in view
+    const sections = Array.from(el.querySelectorAll('[data-chapter-idx]')) as HTMLElement[];
+    let visibleIdx = chapterIdx;
+    const probeY = el.scrollTop + 80;
+    for (const sec of sections) {
+      if (sec.offsetTop <= probeY) {
+        visibleIdx = Number(sec.getAttribute('data-chapter-idx'));
+      }
+    }
+    if (visibleIdx !== chapterIdx && !Number.isNaN(visibleIdx)) {
+      setChapterIdx(visibleIdx);
+      setTocSelectedIdx(visibleIdx);
+      const pct = Math.max(1, Math.round(((visibleIdx + 1) / chapters.length) * 100));
+      onUpdateBook(book.id, {
+        currentChapterIndex: visibleIdx,
+        progress: pct,
+        status: pct >= 100 ? 'finished' : 'reading',
+        lastReadAt: Date.now(),
+      });
+    }
+  };
+
+  const goToChapter = (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(chapters.length - 1, nextIdx));
     setChapterIdx(clamped);
     setTocSelectedIdx(clamped);
@@ -311,14 +400,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       status: pct >= 100 ? 'finished' : 'reading',
       lastReadAt: Date.now(),
     });
-    window.requestAnimationFrame(() => {
-      if (!contentRef.current) return;
-      if (scrollPosition === 'bottom') {
-        contentRef.current.scrollTop = Math.max(0, contentRef.current.scrollHeight - contentRef.current.clientHeight);
-      } else {
-        contentRef.current.scrollTop = 0;
-      }
-    });
+    pendingScrollTargetRef.current = clamped;
+    setLoadedRange([Math.max(0, clamped - 1), Math.min(chapters.length - 1, clamped + 1)]);
   };
 
   // Keyboard navigation
@@ -520,98 +603,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     >
       <DynamicEffectCanvas effect={readerSettings.dynamicEffect} isDark={theme.isDark} />
 
-      {/* Top Reader Chrome Bar */}
+      {/* Top Reader Chrome Bar — Clean Back + Title + Single Menu Button */}
       <header
-        className="min-h-12 titlebar-drag pl-3 md:pl-20 pr-3 md:pr-4 flex items-center justify-between border-b shrink-0 z-30"
+        className="min-h-12 titlebar-drag pl-3 md:pl-20 pr-3 md:pr-4 flex items-center justify-between gap-2 border-b shrink-0 z-30"
         style={{
           backgroundColor: theme.surface,
           borderColor: theme.border,
           paddingTop: 'env(safe-area-inset-top)',
         }}
       >
-        <div className="flex items-center gap-2 titlebar-no-drag min-w-0 shrink-0">
+        <div className="flex items-center gap-2 titlebar-no-drag min-w-0 flex-1">
           <button
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeft size={16} />
             <span className="hidden sm:inline">{t('backToShelf', lang)}</span>
           </button>
-          <span className="hidden md:inline text-xs font-semibold truncate max-w-xs">{book.title}</span>
-          {currentChapter && <span className="text-xs opacity-60 truncate max-w-xs hidden lg:inline">· {currentChapter.title}</span>}
+          <span className="text-xs font-semibold truncate">{currentChapter?.title || book.title}</span>
         </div>
 
-        <div className="flex items-center gap-0.5 sm:gap-1 titlebar-no-drag overflow-x-auto">
+        <div className="flex items-center gap-1.5 titlebar-no-drag shrink-0">
+          {isBookmarked && (
+            <Bookmark size={14} fill={theme.accent} style={{ color: theme.accent }} className="shrink-0" />
+          )}
           <button
-            onClick={() =>
-              onAddBookmark({
-                bookId: book.id,
-                chapterIndex: chapterIdx,
-                chapterTitle: currentChapter?.title || book.title,
-                excerpt: (currentChapter?.plainText || '').slice(0, 90),
-              })
-            }
-            title={t('bookmark', lang)}
-            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
-            style={{ color: isBookmarked ? theme.accent : undefined }}
+            onClick={() => setDrawer(drawer === 'none' ? 'menu' : 'none')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer"
           >
-            <Bookmark size={15} fill={isBookmarked ? theme.accent : 'none'} />
-          </button>
-          <button
-            onClick={() => {
-              setTocSelectedIdx(chapterIdx);
-              setDrawer(drawer === 'toc' ? 'none' : 'toc');
-            }}
-            title={t('toc', lang)}
-            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
-          >
-            <List size={15} />
-          </button>
-          <button onClick={() => setDrawer(drawer === 'search' ? 'none' : 'search')} title={t('searchInBook', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
-            <Search size={15} />
-          </button>
-          <button onClick={() => setDrawer(drawer === 'typography' ? 'none' : 'typography')} title={t('typography', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
-            <Type size={15} />
-          </button>
-          <button onClick={() => setDrawer(drawer === 'theme' ? 'none' : 'theme')} title={t('theme', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
-            <Palette size={15} />
-          </button>
-          <button onClick={() => setDrawer(drawer === 'rules' ? 'none' : 'rules')} title={t('replaceRules', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
-            <Wand2 size={15} />
-          </button>
-          <button
-            onClick={() => setDrawer(drawer === 'tts' ? 'none' : 'tts')}
-            title={t('tts', lang)}
-            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
-            style={{ color: ttsPlaying ? theme.accent : undefined }}
-          >
-            {ttsPlaying ? <Volume2 size={15} /> : <VolumeX size={15} />}
-          </button>
-          <button
-            onClick={() => setAutoReading(!autoReading)}
-            title={t('autoRead', lang)}
-            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
-            style={{ color: autoReading ? theme.accent : undefined }}
-          >
-            {autoReading ? <Pause size={15} /> : <Play size={15} />}
-          </button>
-          <button
-            onClick={() => {
-              setEditorText(currentChapter?.contentHtml || '');
-              setDrawer(drawer === 'editor' ? 'none' : 'editor');
-            }}
-            title={t('editor', lang)}
-            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
-          >
-            <Edit3 size={15} />
-          </button>
-          <button
-            onClick={() => setDrawer(drawer === 'ai' ? 'none' : 'ai')}
-            title={t('aiAssistant', lang)}
-            className="ml-1 px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-            style={{ backgroundColor: `${theme.accent}22`, color: theme.accent }}
-          >
-            <Sparkles size={13} /> AI
+            <Menu size={16} />
+            <span>{lang === 'zh' ? '菜单' : 'Menu'}</span>
           </button>
         </div>
       </header>
@@ -663,35 +684,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ref={contentRef}
             onClick={handleProseClick}
             onMouseUp={handleMouseUp}
-            onTouchStart={(e) => {
-              touchStartYRef.current = e.touches[0]?.clientY ?? null;
-              setPullHint('none');
-            }}
-            onTouchMove={(e) => {
-              const el = contentRef.current;
-              const startY = touchStartYRef.current;
-              if (!el || startY === null) return;
-              const dy = (e.touches[0]?.clientY ?? startY) - startY;
-              const atTop = el.scrollTop <= 2;
-              const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
-              if (atTop && dy > 65 && chapterIdx > 0) {
-                setPullHint('prev');
-              } else if (atBottom && dy < -65 && chapterIdx < chapters.length - 1) {
-                setPullHint('next');
-              } else {
-                setPullHint('none');
-              }
-            }}
-            onTouchEnd={() => {
-              if (pullHint === 'prev' && chapterIdx > 0) {
-                goToChapter(chapterIdx - 1, 'bottom');
-              } else if (pullHint === 'next' && chapterIdx < chapters.length - 1) {
-                goToChapter(chapterIdx + 1, 'top');
-              }
-              touchStartYRef.current = null;
-              setPullHint('none');
-            }}
-            className={`flex-1 h-full overflow-y-auto ${
+            onScroll={handleContainerScroll}
+            className={`flex-1 h-full overflow-y-auto relative ${
               readerSettings.paperTexture && readerSettings.paperTexture !== 'none'
                 ? `reeden-tex-${readerSettings.paperTexture}`
                 : ''
@@ -706,7 +700,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             {readerSettings.customCss && <style>{readerSettings.customCss}</style>}
 
             {activeSearchHighlight && (
-              <div className="max-w-3xl mx-auto mb-4 flex items-center justify-between px-3 py-1.5 rounded-lg text-xs border" style={{ borderColor: theme.accent, backgroundColor: `${theme.accent}12` }}>
+              <div className="max-w-3xl mx-auto mb-4 flex items-center justify-between px-3 py-1.5 rounded-lg text-xs border sticky top-0 z-10 backdrop-blur-xs" style={{ borderColor: theme.accent, backgroundColor: `${theme.surface}ee` }}>
                 <span>
                   {lang === 'zh' ? `已高亮搜索词：「${activeSearchHighlight}」` : `Highlighting: "${activeSearchHighlight}"`}
                 </span>
@@ -718,25 +712,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   {lang === 'zh' ? '清除' : 'Clear'}
                 </button>
               </div>
-            )}
-
-            {pullHint === 'prev' && chapterIdx > 0 && (
-              <div className="max-w-3xl mx-auto mb-3 text-center text-xs font-medium py-2 rounded-xl" style={{ backgroundColor: `${theme.accent}18`, color: theme.accent }}>
-                ↑ {lang === 'zh' ? `松开加载上一章：${chapters[chapterIdx - 1]?.title}` : `Release for previous: ${chapters[chapterIdx - 1]?.title}`}
-              </div>
-            )}
-
-            {readerSettings.readingMode !== 'vertical-rl' && chapterIdx > 0 && (
-              <button
-                onClick={() => goToChapter(chapterIdx - 1, 'bottom')}
-                className="w-full max-w-3xl mx-auto mb-6 py-2.5 px-4 rounded-xl border border-dashed text-xs opacity-70 hover:opacity-100 flex items-center justify-center gap-1.5 cursor-pointer"
-                style={{ borderColor: theme.border }}
-              >
-                <ChevronLeft size={14} />
-                <span className="truncate">
-                  {lang === 'zh' ? `上一章：${chapters[chapterIdx - 1]?.title}` : `Previous: ${chapters[chapterIdx - 1]?.title}`}
-                </span>
-              </button>
             )}
 
             {readerSettings.readingMode === 'vertical-rl' ? (
@@ -756,37 +731,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 />
               </div>
             ) : (
-              <div
-                className={`mx-auto reeden-prose ${
-                  readerSettings.titleStyle ? `reeden-title-${readerSettings.titleStyle}` : ''
-                } ${
-                  readerSettings.readingMode === 'two-page' ? 'max-w-6xl reeden-two-page' : 'max-w-3xl'
-                }`}
-                style={{
-                  fontFamily: readerSettings.fontFamily,
-                  fontSize: `${readerSettings.fontSize}px`,
-                  lineHeight: readerSettings.lineHeight,
-                }}
-                dangerouslySetInnerHTML={{ __html: processedHtml }}
-              />
-            )}
-
-            {readerSettings.readingMode !== 'vertical-rl' && chapterIdx < chapters.length - 1 && (
-              <button
-                onClick={() => goToChapter(chapterIdx + 1, 'top')}
-                className="w-full max-w-3xl mx-auto mt-8 mb-4 py-3 px-4 rounded-xl border border-dashed text-xs opacity-75 hover:opacity-100 flex items-center justify-center gap-1.5 cursor-pointer"
-                style={{ borderColor: theme.border }}
-              >
-                <span className="truncate">
-                  {lang === 'zh' ? `下一章：${chapters[chapterIdx + 1]?.title}` : `Next: ${chapters[chapterIdx + 1]?.title}`}
-                </span>
-                <ChevronRight size={14} />
-              </button>
-            )}
-
-            {pullHint === 'next' && chapterIdx < chapters.length - 1 && (
-              <div className="max-w-3xl mx-auto mt-2 text-center text-xs font-medium py-2 rounded-xl" style={{ backgroundColor: `${theme.accent}18`, color: theme.accent }}>
-                ↓ {lang === 'zh' ? `松开加载下一章：${chapters[chapterIdx + 1]?.title}` : `Release for next: ${chapters[chapterIdx + 1]?.title}`}
+              <div className="space-y-12">
+                {renderedChapters.map(({ idx, html }) => (
+                  <section
+                    key={chapters[idx]?.id || idx}
+                    data-chapter-idx={idx}
+                    className={`mx-auto reeden-prose ${
+                      readerSettings.titleStyle ? `reeden-title-${readerSettings.titleStyle}` : ''
+                    } ${
+                      readerSettings.readingMode === 'two-page' ? 'max-w-6xl reeden-two-page' : 'max-w-3xl'
+                    }`}
+                    style={{
+                      fontFamily: readerSettings.fontFamily,
+                      fontSize: `${readerSettings.fontSize}px`,
+                      lineHeight: readerSettings.lineHeight,
+                    }}
+                    dangerouslySetInnerHTML={{ __html: html }}
+                  />
+                ))}
               </div>
             )}
           </div>
@@ -803,31 +765,159 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             }}
           >
             <div className="px-4 py-3 border-b flex items-center justify-between text-xs font-semibold gap-2" style={{ borderColor: theme.border }}>
-              <span className="truncate text-sm">
-                {drawer === 'toc'
-                  ? book.title
-                  : drawer === 'search'
-                  ? lang === 'zh'
-                    ? '全文搜索'
-                    : 'Search'
-                  : drawer === 'typography'
-                  ? t('typography', lang)
-                  : drawer === 'theme'
-                  ? t('theme', lang)
-                  : drawer === 'rules'
-                  ? t('replaceRules', lang)
-                  : drawer === 'tts'
-                  ? t('tts', lang)
-                  : drawer === 'editor'
-                  ? t('editor', lang)
-                  : t('aiAssistant', lang)}
-              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                {drawer !== 'menu' && (
+                  <button
+                    onClick={() => setDrawer('menu')}
+                    className="p-1 rounded hover:bg-black/10 cursor-pointer shrink-0"
+                    title={lang === 'zh' ? '返回菜单' : 'Back to Menu'}
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                )}
+                <span className="truncate text-sm">
+                  {drawer === 'menu'
+                    ? book.title
+                    : drawer === 'toc'
+                    ? book.title
+                    : drawer === 'search'
+                    ? lang === 'zh'
+                      ? '全文搜索'
+                      : 'Search'
+                    : drawer === 'typography'
+                    ? t('typography', lang)
+                    : drawer === 'theme'
+                    ? t('theme', lang)
+                    : drawer === 'rules'
+                    ? t('replaceRules', lang)
+                    : drawer === 'tts'
+                    ? t('tts', lang)
+                    : drawer === 'editor'
+                    ? t('editor', lang)
+                    : t('aiAssistant', lang)}
+                </span>
+              </div>
               <button onClick={() => setDrawer('none')} className="p-1.5 rounded hover:bg-black/10 cursor-pointer shrink-0">
                 <X size={16} />
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+              {drawer === 'menu' && (
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      {
+                        icon: Bookmark,
+                        label: isBookmarked
+                          ? lang === 'zh'
+                            ? '取消本章书签'
+                            : 'Remove Bookmark'
+                          : lang === 'zh'
+                          ? '添加本章书签'
+                          : 'Add Bookmark',
+                        active: isBookmarked,
+                        onClick: () =>
+                          onAddBookmark({
+                            bookId: book.id,
+                            chapterIndex: chapterIdx,
+                            chapterTitle: currentChapter?.title || book.title,
+                            excerpt: (currentChapter?.plainText || '').slice(0, 90),
+                          }),
+                      },
+                      {
+                        icon: List,
+                        label: lang === 'zh' ? '目录' : 'Table of Contents',
+                        onClick: () => {
+                          setTocSelectedIdx(chapterIdx);
+                          setDrawer('toc');
+                        },
+                      },
+                      {
+                        icon: Search,
+                        label: lang === 'zh' ? '全文搜索' : 'Search in Book',
+                        onClick: () => setDrawer('search'),
+                      },
+                      {
+                        icon: Type,
+                        label: lang === 'zh' ? '排版设置' : 'Typography',
+                        onClick: () => setDrawer('typography'),
+                      },
+                      {
+                        icon: Palette,
+                        label: lang === 'zh' ? '主题与背景' : 'Themes & Effects',
+                        onClick: () => setDrawer('theme'),
+                      },
+                      {
+                        icon: ttsPlaying ? Volume2 : VolumeX,
+                        label: ttsPlaying
+                          ? lang === 'zh'
+                            ? '听书朗读（播放中）'
+                            : 'Read Aloud (Playing)'
+                          : lang === 'zh'
+                          ? '听书朗读'
+                          : 'Read Aloud (TTS)',
+                        active: ttsPlaying,
+                        onClick: () => setDrawer('tts'),
+                      },
+                      {
+                        icon: autoReading ? Pause : Play,
+                        label: autoReading
+                          ? lang === 'zh'
+                            ? '暂停自动阅读'
+                            : 'Pause Auto-Read'
+                          : lang === 'zh'
+                          ? '开启自动阅读'
+                          : 'Start Auto-Read',
+                        active: autoReading,
+                        onClick: () => {
+                          setAutoReading(!autoReading);
+                          setDrawer('none');
+                        },
+                      },
+                      {
+                        icon: Wand2,
+                        label: lang === 'zh' ? '替换与高亮规则' : 'Replace & Highlight Rules',
+                        onClick: () => setDrawer('rules'),
+                      },
+                      {
+                        icon: Edit3,
+                        label: lang === 'zh' ? '编辑章节文本' : 'Chapter Editor',
+                        onClick: () => {
+                          setEditorText(currentChapter?.contentHtml || '');
+                          setDrawer('editor');
+                        },
+                      },
+                      {
+                        icon: Sparkles,
+                        label: lang === 'zh' ? 'AI 阅读助手' : 'AI Assistant',
+                        onClick: () => setDrawer('ai'),
+                      },
+                    ] as Array<{ icon: any; label: string; active?: boolean; onClick: () => void }>
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.label}
+                        onClick={item.onClick}
+                        className="w-full flex items-center justify-between px-3.5 py-3 rounded-xl border hover:opacity-90 cursor-pointer transition-colors"
+                        style={{
+                          borderColor: item.active ? theme.accent : theme.border,
+                          backgroundColor: item.active ? `${theme.accent}18` : theme.bg,
+                          color: item.active ? theme.accent : theme.text,
+                        }}
+                      >
+                        <span className="flex items-center gap-3 text-[13px] font-medium">
+                          <Icon size={17} fill={item.icon === Bookmark && item.active ? theme.accent : 'none'} />
+                          {item.label}
+                        </span>
+                        <ChevronRight size={14} className="opacity-50" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {drawer === 'toc' && (
                 <div className="space-y-1">
                   {chapters.map((ch, idx) => {
@@ -853,7 +943,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              goToChapter(idx, 'top');
+                              goToChapter(idx);
                               setDrawer('none');
                             }}
                             className="shrink-0 px-3 py-1 rounded-full text-[11px] font-semibold text-white cursor-pointer shadow-xs"
@@ -1321,7 +1411,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           key={i}
                           onClick={() => {
                             setActiveSearchHighlight(q);
-                            goToChapter(hit.chapterIndex, 'top');
+                            goToChapter(hit.chapterIndex);
                             setDrawer('none');
                           }}
                           className="w-full text-left p-3 rounded-xl border hover:opacity-90 cursor-pointer"
@@ -1464,14 +1554,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         >
           <div className="flex items-center gap-3 shrink-0">
             <button
-              onClick={() => goToChapter(chapterIdx - 1, 'top')}
+              onClick={() => goToChapter(chapterIdx - 1)}
               disabled={chapterIdx <= 0}
               className="inline-flex items-center gap-0.5 hover:opacity-100 disabled:opacity-30 cursor-pointer whitespace-nowrap"
             >
               <ChevronLeft size={14} /> {lang === 'zh' ? '上一章' : 'Prev'}
             </button>
             <button
-              onClick={() => goToChapter(chapterIdx + 1, 'top')}
+              onClick={() => goToChapter(chapterIdx + 1)}
               disabled={chapterIdx >= chapters.length - 1}
               className="inline-flex items-center gap-0.5 hover:opacity-100 disabled:opacity-30 cursor-pointer whitespace-nowrap"
             >

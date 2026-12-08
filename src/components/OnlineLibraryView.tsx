@@ -35,19 +35,12 @@ interface OnlineBookResult {
   formats: Array<{ ext: string; url: string }>;
 }
 
-const SOURCES_STORAGE_KEY = 'reeden_online_book_sources_v1';
+const SOURCES_STORAGE_KEY = 'reeden_online_book_sources_v2';
 
 const DEFAULT_SOURCES: OnlineBookSource[] = [
   {
-    id: 'src_gutenberg',
-    name: 'Project Gutenberg (公版书库)',
-    type: 'gutendex',
-    url: 'https://gutendex.com/books/',
-    enabled: true,
-  },
-  {
     id: 'src_openlibrary',
-    name: 'Open Library (互联网档案馆)',
+    name: 'Open Library (互联网档案馆 · 推荐)',
     type: 'openlibrary',
     url: 'https://openlibrary.org/search.json',
     enabled: true,
@@ -57,6 +50,13 @@ const DEFAULT_SOURCES: OnlineBookSource[] = [
     name: 'Standard Ebooks (OPDS 精品排版)',
     type: 'opds',
     url: 'https://standardebooks.org/feeds/opds/all',
+    enabled: true,
+  },
+  {
+    id: 'src_gutenberg',
+    name: 'Project Gutenberg (公版书库)',
+    type: 'gutendex',
+    url: 'https://gutendex.com/books/',
     enabled: true,
   },
 ];
@@ -101,7 +101,7 @@ export const OnlineLibraryView: React.FC<OnlineLibraryViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'search' | 'sources' | 'direct'>('search');
   const [sources, setSources] = useState<OnlineBookSource[]>(() => loadSources());
-  const [selectedSourceId, setSelectedSourceId] = useState<string>('src_gutenberg');
+  const [selectedSourceId, setSelectedSourceId] = useState<string>('src_openlibrary');
   const [formatFilter, setFormatFilter] = useState<'all' | 'epub' | 'txt' | 'pdf' | 'mobi'>('all');
 
   const [query, setQuery] = useState('');

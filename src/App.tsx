@@ -313,11 +313,20 @@ export function App() {
     }));
   };
 
-  const handleAddBookmark = (bm: Omit<BookmarkItem, 'id' | 'createdAt'>) => {
-    setState((prev) => ({
-      ...prev,
-      bookmarks: [{ ...bm, id: `bm_${Date.now()}`, createdAt: Date.now() }, ...prev.bookmarks],
-    }));
+  const handleToggleBookmark = (bm: Omit<BookmarkItem, 'id' | 'createdAt'>) => {
+    setState((prev) => {
+      const exists = prev.bookmarks.some((b) => b.bookId === bm.bookId && b.chapterIndex === bm.chapterIndex);
+      if (exists) {
+        return {
+          ...prev,
+          bookmarks: prev.bookmarks.filter((b) => !(b.bookId === bm.bookId && b.chapterIndex === bm.chapterIndex)),
+        };
+      }
+      return {
+        ...prev,
+        bookmarks: [{ ...bm, id: `bm_${Date.now()}`, createdAt: Date.now() }, ...prev.bookmarks],
+      };
+    });
   };
 
   const handleAddVocab = (v: Omit<VocabItem, 'id' | 'createdAt'>) => {
@@ -483,7 +492,7 @@ export function App() {
           onUpdateReaderSettings={handleUpdateReaderSettings}
           onUpdateBook={handleUpdateBook}
           onAddAnnotation={handleAddAnnotation}
-          onAddBookmark={handleAddBookmark}
+          onAddBookmark={handleToggleBookmark}
           onAddVocab={handleAddVocab}
           onUpdateReplaceRules={(rules) => setState((prev) => ({ ...prev, replaceRules: rules }))}
           onUpdateHighlightRules={(rules) => setState((prev) => ({ ...prev, highlightRules: rules }))}
