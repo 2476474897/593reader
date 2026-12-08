@@ -42,6 +42,9 @@ jobs:
         run: |
           npx cap add ios
           npx cap sync ios
+          if [ -f "ios/App/Podfile" ] && [ ! -d "ios/App/App.xcworkspace" ]; then
+            (cd ios/App && pod install)
+          fi
           ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
           if [ -d "$ICON_DIR" ]; then
             cp build/icon.png "$ICON_DIR/AppIcon-512@2x.png"

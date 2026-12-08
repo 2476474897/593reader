@@ -15,9 +15,9 @@
     "package:dir": "npm run build && electron-builder --mac --dir"
   },
   "dependencies": {
-    "@capacitor/cli": "^8.6.3",
-    "@capacitor/core": "^9.1.0",
-    "@capacitor/ios": "^9.1.0",
+    "@capacitor/cli": "^7.2.0",
+    "@capacitor/core": "^7.2.0",
+    "@capacitor/ios": "^7.2.0",
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",
     "mammoth": "^1.8.0",
