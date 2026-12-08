@@ -140,11 +140,13 @@ body,
   color: var(--reader-accent, #B14530);
 }
 
-/* Two-Page Spread CSS Multi-Column */
-.reeden-two-page {
-  column-count: 2;
-  column-gap: 64px;
-  column-rule: 1px solid var(--reader-border, rgba(124, 110, 90, 0.18));
+/* Two-Page Spread CSS Multi-Column (Desktop / Tablet only) */
+@media (min-width: 768px) {
+  .reeden-two-page {
+    column-count: 2;
+    column-gap: 64px;
+    column-rule: 1px solid var(--reader-border, rgba(124, 110, 90, 0.18));
+  }
 }
 
 /* Custom sleek scrollbar */

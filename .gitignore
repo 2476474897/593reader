@@ -2,5 +2,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+ios/
+ios-build/
 .DS_Store
 *.log

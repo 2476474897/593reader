@@ -15,6 +15,9 @@
     "package:dir": "npm run build && electron-builder --mac --dir"
   },
   "dependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/ios": "^9.1.0",
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",
     "mammoth": "^1.8.0",
@@ -58,7 +61,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64", "x64"]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         }
       ],
       "extendInfo": {
@@ -66,7 +72,20 @@
           {
             "CFBundleTypeName": "E-Book",
             "CFBundleTypeRole": "Viewer",
-            "CFBundleTypeExtensions": ["epub", "pdf", "txt", "mobi", "azw", "azw3", "md", "docx", "html", "rtf", "cbz", "cbr"]
+            "CFBundleTypeExtensions": [
+              "epub",
+              "pdf",
+              "txt",
+              "mobi",
+              "azw",
+              "azw3",
+              "md",
+              "docx",
+              "html",
+              "rtf",
+              "cbz",
+              "cbr"
+            ]
           }
         ]
       }

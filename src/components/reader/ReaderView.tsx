@@ -46,6 +46,7 @@ import { t } from '../../utils/i18n';
 import { DynamicEffectCanvas } from './DynamicEffectCanvas';
 import { PdfReaderView } from './PdfReaderView';
 import { ComicReaderView } from './ComicReaderView';
+import { mobileAiChat, readBookBinaryIdb } from '../../utils/mobileStorage';
 
 interface ReaderViewProps {
   book: BookItem;
@@ -168,7 +169,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     let cancelled = false;
     setLoading(true);
     (async () => {
-      const buf = await window.reedenAPI?.readBookFile(book.id, book.format);
+      const buf = window.reedenAPI
+        ? await window.reedenAPI.readBookFile(book.id, book.format)
+        : await readBookBinaryIdb(book.id);
       if (cancelled) return;
       if (!buf) {
         setChapters([{ id: 'err', title: book.title, contentHtml: '<p>Book file not found on disk.</p>', plainText: '' }]);
@@ -381,7 +384,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setDrawer('ai');
 
     const contextSnippet = (currentChapter?.plainText || '').slice(0, 4000);
-    const res = await window.reedenAPI?.aiChat({
+    const aiParams = {
       ...aiConfig,
       messages: [
         {
@@ -390,7 +393,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         },
         ...nextHistory,
       ],
-    });
+    };
+    const res = window.reedenAPI ? await window.reedenAPI.aiChat(aiParams) : await mobileAiChat(aiParams);
 
     setAiLoading(false);
     if (res?.ok && res.content) {
@@ -468,8 +472,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Top Reader Chrome Bar */}
       <header
-        className="h-12 titlebar-drag pl-20 pr-4 flex items-center justify-between border-b shrink-0 z-30"
-        style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+        className="min-h-12 titlebar-drag pl-3 md:pl-20 pr-3 md:pr-4 flex items-center justify-between border-b shrink-0 z-30"
+        style={{
+          backgroundColor: theme.surface,
+          borderColor: theme.border,
+          paddingTop: 'env(safe-area-inset-top)',
+        }}
       >
         <div className="flex items-center gap-3 titlebar-no-drag min-w-0">
           <button
@@ -643,8 +651,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {/* Right Side Drawer (TOC / Typography / Theme / Rules / TTS / Search / AI / Editor) */}
         {drawer !== 'none' && (
           <aside
-            className="w-80 shrink-0 border-l flex flex-col overflow-hidden z-30 shadow-xl"
-            style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+            className="fixed inset-y-0 right-0 md:static w-full sm:w-80 shrink-0 border-l flex flex-col overflow-hidden z-40 shadow-xl"
+            style={{
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
+              paddingTop: 'env(safe-area-inset-top)',
+            }}
           >
             <div className="px-4 py-3 border-b flex items-center justify-between text-xs font-semibold" style={{ borderColor: theme.border }}>
               <span className="uppercase tracking-wider">{drawer}</span>

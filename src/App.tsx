@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AnnotationItem,
   AppSettings,
@@ -13,12 +13,19 @@ import {
 import { createDefaultState } from './data/sampleBooks';
 import { parseBookBuffer } from './engines/bookParser';
 import { NavDestination, Sidebar } from './components/Sidebar';
+import { MobileBottomBar } from './components/MobileBottomBar';
 import { HomeView } from './components/HomeView';
 import { BookshelfView } from './components/BookshelfView';
 import { NotesView } from './components/NotesView';
 import { StatisticsView } from './components/StatisticsView';
 import { SettingsModal } from './components/SettingsModal';
 import { ReaderView } from './components/reader/ReaderView';
+import {
+  deleteBookBinaryIdb,
+  loadLocalState,
+  saveBookBinaryIdb,
+  saveLocalState,
+} from './utils/mobileStorage';
 
 export function App() {
   const [state, setState] = useState<LibraryState>(() => createDefaultState());
@@ -28,12 +35,13 @@ export function App() {
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'general' | 'sync' | 'ai' | 'mcp' | 'opds' | null>(null);
   const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Load persisted local-first library state + custom fonts
   useEffect(() => {
     (async () => {
       try {
-        const saved = await window.reedenAPI?.loadState();
+        const saved = window.reedenAPI ? await window.reedenAPI.loadState() : loadLocalState();
         if (saved && saved.books && saved.books.length > 0) {
           setState((prev) => ({
             ...prev,
@@ -50,7 +58,7 @@ export function App() {
         const fonts = await window.reedenAPI?.listCustomFonts();
         if (fonts) setCustomFonts(fonts);
       } catch {
-        // Fallback to default state in browser preview
+        // Fallback to default state
       } finally {
         setLoaded(true);
       }
@@ -75,7 +83,11 @@ export function App() {
   useEffect(() => {
     if (!loaded) return;
     const timer = window.setTimeout(() => {
-      window.reedenAPI?.saveState(state);
+      if (window.reedenAPI) {
+        window.reedenAPI.saveState(state);
+      } else {
+        saveLocalState(state);
+      }
     }, 300);
     return () => window.clearTimeout(timer);
   }, [state, loaded]);
@@ -140,9 +152,29 @@ export function App() {
   };
 
   const handleImportBooks = async () => {
-    if (!window.reedenAPI) return;
-    const files = await window.reedenAPI.openBooksDialog();
-    await ingestImportedFiles(files);
+    if (window.reedenAPI) {
+      const files = await window.reedenAPI.openBooksDialog();
+      await ingestImportedFiles(files);
+    } else {
+      fileInputRef.current?.click();
+    }
+  };
+
+  const handleMobileFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const imported: Array<{ id: string; fileName: string; ext: string; fileSize: number; data: Uint8Array }> = [];
+    for (const file of Array.from(fileList)) {
+      const parts = file.name.split('.');
+      const ext = (parts.pop() || 'txt').toLowerCase();
+      const fileName = parts.join('.') || file.name;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const id = `book_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await saveBookBinaryIdb(id, buf);
+      imported.push({ id, fileName, ext, fileSize: file.size, data: buf });
+    }
+    e.target.value = '';
+    await ingestImportedFiles(imported);
   };
 
   const handleScanFolder = async () => {
@@ -173,7 +205,10 @@ export function App() {
   const handleDeleteBooks = (bookIds: string[]) => {
     const toDelete = state.books.filter((b) => bookIds.includes(b.id));
     toDelete.forEach((b) => {
-      if (!b.isSample) window.reedenAPI?.deleteBookFile(b.id, b.format);
+      if (!b.isSample) {
+        if (window.reedenAPI) window.reedenAPI.deleteBookFile(b.id, b.format);
+        else deleteBookBinaryIdb(b.id);
+      }
     });
     setState((prev) => ({
       ...prev,
@@ -276,7 +311,19 @@ export function App() {
         onOpenSettings={() => setSettingsTab('general')}
       />
 
-      <main className="flex-1 h-full overflow-hidden">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".epub,.pdf,.txt,.mobi,.azw,.azw3,.md,.docx,.html,.htm,.rtf,.cbz,.cbr"
+        onChange={handleMobileFilesSelected}
+        className="hidden"
+      />
+
+      <main
+        className="flex-1 h-full overflow-hidden pb-16 md:pb-0"
+        style={{ paddingTop: 'env(safe-area-inset-top)' }}
+      >
         {nav.type === 'home' && (
           <HomeView
             books={state.books}
@@ -329,6 +376,13 @@ export function App() {
           />
         )}
       </main>
+
+      <MobileBottomBar
+        nav={nav}
+        lang={lang}
+        onSelectNav={setNav}
+        onOpenSettings={() => setSettingsTab('general')}
+      />
 
       {/* Fullscreen Reader Overlay */}
       {activeBook && (

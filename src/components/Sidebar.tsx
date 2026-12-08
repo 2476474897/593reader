@@ -86,7 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }`;
 
   return (
-    <aside className="w-[228px] shrink-0 h-full flex flex-col border-r border-[var(--border)] bg-[var(--sidebar)] select-none">
+    <aside className="hidden md:flex w-[228px] shrink-0 h-full flex-col border-r border-[var(--border)] bg-[var(--sidebar)] select-none">
       {/* macOS Traffic Lights Drag Area */}
       <div className="h-11 titlebar-drag flex items-center justify-end px-3 shrink-0">
         <button
