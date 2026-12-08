@@ -266,91 +266,17 @@ export const SAMPLE_BOOKS: BookItem[] = [
   },
 ];
 
-function generateInitialSessions() {
-  const sessions = [];
-  const today = new Date();
-  for (let i = 28; i >= 0; i--) {
-    if (i % 3 === 0) continue;
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
-    const dateStr = d.toISOString().slice(0, 10);
-    sessions.push({
-      id: `sess_${i}`,
-      bookId: i % 2 === 0 ? 'sample_pride' : 'sample_sanguo',
-      date: dateStr,
-      hour: 9 + (i * 3) % 14,
-      durationSeconds: 900 + ((i * 371) % 3200),
-      pagesTurned: 8 + (i * 5) % 35,
-    });
-  }
-  return sessions;
-}
-
 export function createDefaultState(): LibraryState {
   return {
     books: SAMPLE_BOOKS,
     tags: ['Classic', 'Literature', '古典名著', '竖排推荐', 'American', 'Mythology', 'Adventure'],
     categories: ['Fiction', '历史文学', 'Non-Fiction', 'Tech & Design', 'Comics'],
-    annotations: [
-      {
-        id: 'ann_1',
-        bookId: 'sample_pride',
-        bookTitle: 'Pride and Prejudice',
-        chapterIndex: 0,
-        chapterTitle: 'Chapter I',
-        text: 'It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.',
-        note: 'One of the most famous opening sentences in English literature — pure Austen irony.',
-        color: 'terracotta',
-        style: 'underline',
-        tags: ['Classic', 'Quote'],
-        createdAt: Date.now() - 86400000 * 2,
-      },
-      {
-        id: 'ann_2',
-        bookId: 'sample_sanguo',
-        bookTitle: '三国演义',
-        chapterIndex: 0,
-        chapterTitle: '第一回 宴桃园豪杰三结义 斩黄巾英雄首立功',
-        text: '滚滚长江东逝水，浪花淘尽英雄。是非成败转头空。青山依旧在，几度夕阳红。',
-        note: '开篇定调，苍凉豪迈。',
-        color: 'amber',
-        style: 'highlight',
-        tags: ['诗词'],
-        createdAt: Date.now() - 86400000,
-      },
-    ],
-    bookmarks: [
-      {
-        id: 'bm_1',
-        bookId: 'sample_pride',
-        chapterIndex: 0,
-        chapterTitle: 'Chapter I',
-        excerpt: 'Mr. Bennet replied that he had not.',
-        createdAt: Date.now() - 3600000 * 4,
-      },
-    ],
+    annotations: [],
+    bookmarks: [],
     replaceRules: [],
-    highlightRules: [
-      {
-        id: 'hr_1',
-        name: 'Highlight Character: Bennet',
-        pattern: 'Bennet',
-        isRegex: false,
-        color: '#B14530',
-        enabled: false,
-      },
-    ],
-    vocabulary: [
-      {
-        id: 'voc_1',
-        word: 'Michaelmas',
-        definition: 'The Christian feast of Saint Michael (29 September), traditionally a quarter day in England.',
-        context: 'that he is to take possession before Michaelmas',
-        bookTitle: 'Pride and Prejudice',
-        createdAt: Date.now() - 86400000,
-      },
-    ],
-    readingSessions: generateInitialSessions(),
+    highlightRules: [],
+    vocabulary: [],
+    readingSessions: [],
     readerSettings: {
       themeId: 'paper',
       readingMode: 'two-page',
@@ -390,6 +316,16 @@ export function createDefaultState(): LibraryState {
         apiKey: '',
         model: 'gpt-4o-mini',
         temperature: 0.5,
+      },
+      tts: {
+        provider: 'system',
+        apiKey: '',
+        region: 'eastasia',
+        appId: '',
+        endpoint: 'https://api.openai.com/v1/audio/speech',
+        model: 'tts-1',
+        defaultVoiceId: 'narrator_warm',
+        multiRoleEnabled: true,
       },
       sync: {
         provider: 'icloud',

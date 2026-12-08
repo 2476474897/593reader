@@ -28,6 +28,7 @@ import {
 import {
   AIConfig,
   AnnotationItem,
+  BookCharacterVoice,
   BookItem,
   BookmarkItem,
   ChapterItem,
@@ -38,6 +39,7 @@ import {
   Language,
   ReaderSettings,
   ReplaceRule,
+  TtsEngineConfig,
   VocabItem,
 } from '../../types';
 import { HIGHLIGHT_COLORS, READER_THEMES } from '../../data/themes';
@@ -49,11 +51,20 @@ import { PdfReaderView } from './PdfReaderView';
 import { ComicReaderView } from './ComicReaderView';
 import { mobileAiChat, readBookBinaryIdb } from '../../utils/mobileStorage';
 import { playPageTurnSound } from '../../utils/pageTurnAudio';
+import {
+  analyzeBookCharacters,
+  getVoicePreset,
+  playTtsSegment,
+  segmentChapterForMultiRole,
+  stopAllTtsPlayback,
+  VOICE_PRESETS,
+} from '../../utils/ttsEngine';
 
 interface ReaderViewProps {
   book: BookItem;
   readerSettings: ReaderSettings;
   aiConfig: AIConfig;
+  ttsConfig: TtsEngineConfig;
   customFonts: CustomFont[];
   annotations: AnnotationItem[];
   bookmarks: BookmarkItem[];
@@ -69,6 +80,7 @@ interface ReaderViewProps {
   onUpdateHighlightRules: (rules: HighlightRule[]) => void;
   onRecordSession: (bookId: string, durationSeconds: number, pagesTurned: number) => void;
   onOpenAISettings: () => void;
+  onOpenTtsSettings: () => void;
   onClose: () => void;
 }
 
@@ -78,6 +90,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   book,
   readerSettings,
   aiConfig,
+  ttsConfig,
   customFonts,
   annotations,
   bookmarks,
@@ -93,6 +106,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onUpdateHighlightRules,
   onRecordSession,
   onOpenAISettings,
+  onOpenTtsSettings,
   onClose,
 }) => {
   const [chapters, setChapters] = useState<ChapterItem[]>(book.inlineChapters || []);
@@ -110,12 +124,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [noteDraft, setNoteDraft] = useState('');
   const [showNoteInput, setShowNoteInput] = useState(false);
 
-  // TTS state
+  // TTS state (Multi-Role Character Audiobook)
   const [ttsPlaying, setTtsPlaying] = useState(false);
   const [ttsRate, setTtsRate] = useState(1.0);
-  const [ttsVoiceName, setTtsVoiceName] = useState('');
+  const [ttsPresetId, setTtsPresetId] = useState(ttsConfig.defaultVoiceId || 'narrator_warm');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [sleepMinutes, setSleepMinutes] = useState(0);
+  const [analyzingChars, setAnalyzingChars] = useState(false);
+  const [charVoices, setCharVoices] = useState<BookCharacterVoice[]>(book.characterVoices || []);
+  const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
+  const [newCharName, setNewCharName] = useState('');
+  const ttsAbortRef = useRef(false);
 
   // Auto-read state
   const [autoReading, setAutoReading] = useState(false);
@@ -159,7 +178,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     startTimeRef.current = Date.now();
     return () => {
-      window.speechSynthesis?.cancel();
+      ttsAbortRef.current = true;
+      stopAllTtsPlayback();
       const elapsed = Math.max(5, Math.round((Date.now() - startTimeRef.current) / 1000));
       onRecordSession(book.id, elapsed, pagesTurnedRef.current);
     };
@@ -543,25 +563,58 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  // Start / Stop TTS
-  const toggleTts = () => {
-    if (!window.speechSynthesis) return;
+  // Start / Stop Multi-Role TTS
+  const toggleTts = async () => {
     if (ttsPlaying) {
-      window.speechSynthesis.cancel();
+      ttsAbortRef.current = true;
+      stopAllTtsPlayback();
       setTtsPlaying(false);
+      setCurrentSpeakerLabel('');
       return;
     }
     const text = currentChapter?.plainText || '';
     if (!text) return;
-    const utter = new SpeechSynthesisUtterance(text.slice(0, 8000));
-    utter.rate = ttsRate;
-    const chosen = voices.find((v) => v.name === ttsVoiceName);
-    if (chosen) utter.voice = chosen;
-    utter.onend = () => setTtsPlaying(false);
-    utter.onerror = () => setTtsPlaying(false);
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
+    ttsAbortRef.current = false;
     setTtsPlaying(true);
+
+    const segments = segmentChapterForMultiRole(
+      text.slice(0, 18000),
+      charVoices,
+      ttsPresetId,
+      ttsConfig.multiRoleEnabled && charVoices.length > 1
+    );
+
+    for (const seg of segments) {
+      if (ttsAbortRef.current) break;
+      const preset = getVoicePreset(seg.voicePresetId);
+      setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
+      await playTtsSegment(seg.text, preset, ttsConfig, ttsRate, voices);
+    }
+    if (!ttsAbortRef.current) {
+      setTtsPlaying(false);
+      setCurrentSpeakerLabel('');
+    }
+  };
+
+  const handleAnalyzeCharacters = async () => {
+    if (chapters.length === 0) return;
+    setAnalyzingChars(true);
+    const res = await analyzeBookCharacters(chapters, aiConfig);
+    setCharVoices(res.characters);
+    onUpdateBook(book.id, { characterVoices: res.characters });
+    setAnalyzingChars(false);
+  };
+
+  const updateCharVoice = (name: string, voicePresetId: string) => {
+    const next = charVoices.map((c) => (c.name === name ? { ...c, voicePresetId } : c));
+    setCharVoices(next);
+    onUpdateBook(book.id, { characterVoices: next });
+  };
+
+  const removeCharVoice = (name: string) => {
+    const next = charVoices.filter((c) => c.name !== name);
+    setCharVoices(next);
+    onUpdateBook(book.id, { characterVoices: next });
   };
 
   // Search matches across chapters
@@ -1320,9 +1373,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               {drawer === 'tts' && (
                 <div className="space-y-4">
                   {/* Reeden Audiobook Vinyl Play Plate */}
-                  <div className="py-4 flex flex-col items-center justify-center rounded-2xl border" style={{ borderColor: theme.border, backgroundColor: theme.bg }}>
+                  <div className="py-4 px-3 flex flex-col items-center justify-center rounded-2xl border" style={{ borderColor: theme.border, backgroundColor: theme.bg }}>
                     <div
-                      className={`w-24 h-24 rounded-full border-4 flex items-center justify-center shadow-lg ${
+                      className={`w-20 h-20 rounded-full border-4 flex items-center justify-center shadow-lg ${
                         ttsPlaying ? 'animate-spin' : ''
                       }`}
                       style={{
@@ -1331,61 +1384,189 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         animationDuration: '7s',
                       }}
                     >
-                      <div className="w-7 h-7 rounded-full border-2 border-[#D2AA6B] bg-[#FAF7F0]" />
+                      <div className="w-6 h-6 rounded-full border-2 border-[#D2AA6B] bg-[#FAF7F0]" />
                     </div>
-                    <div className="mt-3 text-xs font-semibold truncate max-w-[200px]">{book.title}</div>
-                    <div className="text-[10px] opacity-65 truncate max-w-[200px]">{currentChapter?.title}</div>
+                    <div className="mt-2.5 text-xs font-semibold truncate max-w-[220px]">{book.title}</div>
+                    <div className="text-[11px] opacity-70 truncate max-w-[220px] mt-0.5">
+                      {currentSpeakerLabel || currentChapter?.title}
+                    </div>
                   </div>
-                  <button
-                    onClick={toggleTts}
-                    className="w-full py-2.5 rounded-xl font-semibold text-white cursor-pointer flex items-center justify-center gap-2"
-                    style={{ backgroundColor: theme.accent }}
-                  >
-                    {ttsPlaying ? <Pause size={14} /> : <Play size={14} />}
-                    {ttsPlaying ? (lang === 'zh' ? '停止朗读' : 'Stop Reading') : lang === 'zh' ? '开始朗读本章' : 'Read Chapter Aloud'}
-                  </button>
-                  <div>
-                    <label className="block opacity-70 mb-1">Voice</label>
-                    <select
-                      value={ttsVoiceName}
-                      onChange={(e) => setTtsVoiceName(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
+
+                  <div className="flex gap-2">
+                    <button
+                      onClick={toggleTts}
+                      className="flex-1 py-2.5 rounded-xl font-semibold text-white cursor-pointer flex items-center justify-center gap-1.5"
+                      style={{ backgroundColor: theme.accent }}
+                    >
+                      {ttsPlaying ? <Pause size={14} /> : <Play size={14} />}
+                      {ttsPlaying ? (lang === 'zh' ? '停止朗读' : 'Stop') : lang === 'zh' ? '开始朗读本章' : 'Read Aloud'}
+                    </button>
+                    <button
+                      onClick={onOpenTtsSettings}
+                      className="px-3 py-2.5 rounded-xl border text-xs cursor-pointer"
                       style={{ borderColor: theme.border }}
                     >
-                      <option value="">System Default Voice</option>
-                      {voices.map((v) => (
-                        <option key={v.name} value={v.name}>
-                          {v.name} ({v.lang})
+                      {lang === 'zh' ? '引擎设置' : 'Engines'}
+                    </button>
+                  </div>
+
+                  {/* Default Voice Preset Selector */}
+                  <div>
+                    <label className="block opacity-70 mb-1">
+                      {lang === 'zh' ? '默认朗读音色（12 种内置）' : 'Default Voice Preset'}
+                    </label>
+                    <select
+                      value={ttsPresetId}
+                      onChange={(e) => setTtsPresetId(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border bg-transparent"
+                      style={{ borderColor: theme.border }}
+                    >
+                      {VOICE_PRESETS.map((vp) => (
+                        <option key={vp.id} value={vp.id}>
+                          {lang === 'zh' ? vp.label : vp.labelEn}
                         </option>
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="flex justify-between opacity-70 mb-1">
-                      <span>Speed</span>
-                      <span>{ttsRate.toFixed(1)}x</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={0.5}
-                      max={2.0}
-                      step={0.1}
-                      value={ttsRate}
-                      onChange={(e) => setTtsRate(Number(e.target.value))}
-                      className="w-full accent-[#B14530]"
-                    />
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="flex justify-between opacity-70 mb-1">
+                        <span>{lang === 'zh' ? '语速' : 'Speed'}</span>
+                        <span>{ttsRate.toFixed(1)}x</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={2.0}
+                        step={0.1}
+                        value={ttsRate}
+                        onChange={(e) => setTtsRate(Number(e.target.value))}
+                        className="w-full accent-[#B14530]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block opacity-70 mb-1">{lang === 'zh' ? '定时关闭(分)' : 'Sleep (min)'}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={180}
+                        value={sleepMinutes}
+                        onChange={(e) => setSleepMinutes(Number(e.target.value))}
+                        className="w-full px-2.5 py-1 rounded-lg border bg-transparent"
+                        style={{ borderColor: theme.border }}
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block opacity-70 mb-1">Sleep Timer (minutes, 0 = off)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={180}
-                      value={sleepMinutes}
-                      onChange={(e) => setSleepMinutes(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
-                      style={{ borderColor: theme.border }}
-                    />
+
+                  {/* Full-Book Character Analysis & Multi-Role Voice Assignment */}
+                  <div className="pt-2 border-t space-y-2.5" style={{ borderColor: theme.border }}>
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold">{lang === 'zh' ? '多角色配音分配' : 'Character Voices'}</span>
+                      <button
+                        disabled={analyzingChars}
+                        onClick={handleAnalyzeCharacters}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold text-white cursor-pointer inline-flex items-center gap-1"
+                        style={{ backgroundColor: theme.accent }}
+                      >
+                        <Sparkles size={11} />
+                        {analyzingChars
+                          ? lang === 'zh'
+                            ? '分析全书中...'
+                            : 'Analyzing...'
+                          : lang === 'zh'
+                          ? '分析全书角色'
+                          : 'Analyze Characters'}
+                      </button>
+                    </div>
+
+                    {/* Add character manually */}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newCharName.trim()) return;
+                        const next: BookCharacterVoice[] = [
+                          ...charVoices,
+                          { name: newCharName.trim(), roleType: 'male', voicePresetId: 'male_young', mentions: 1 },
+                        ];
+                        setCharVoices(next);
+                        onUpdateBook(book.id, { characterVoices: next });
+                        setNewCharName('');
+                      }}
+                      className="flex gap-1.5"
+                    >
+                      <input
+                        value={newCharName}
+                        onChange={(e) => setNewCharName(e.target.value)}
+                        placeholder={lang === 'zh' ? '手动添加角色名...' : 'Add character...'}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg border bg-transparent outline-none"
+                        style={{ borderColor: theme.border }}
+                      />
+                      <button type="submit" className="px-2.5 py-1.5 rounded-lg border cursor-pointer" style={{ borderColor: theme.border }}>
+                        <Plus size={13} />
+                      </button>
+                    </form>
+
+                    {charVoices.length === 0 ? (
+                      <div className="p-3 rounded-xl border border-dashed text-[11px] opacity-70 text-center" style={{ borderColor: theme.border }}>
+                        {lang === 'zh'
+                          ? '点击上方「分析全书角色」，自动提取小说所有人物并按男女/老少分配专属音色。'
+                          : 'Tap Analyze Characters to extract all characters and assign matching voices.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                        {charVoices.map((ch) => (
+                          <div
+                            key={ch.name}
+                            className="p-2.5 rounded-xl border space-y-1.5"
+                            style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-xs truncate">{ch.name}</span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  onClick={() => {
+                                    stopAllTtsPlayback();
+                                    const vp = getVoicePreset(ch.voicePresetId);
+                                    playTtsSegment(
+                                      `你好，我是${ch.name}。`,
+                                      vp,
+                                      ttsConfig,
+                                      ttsRate,
+                                      voices
+                                    );
+                                  }}
+                                  className="px-2 py-0.5 rounded-full border text-[10px] cursor-pointer"
+                                  style={{ borderColor: theme.border }}
+                                >
+                                  {lang === 'zh' ? '试听' : 'Test'}
+                                </button>
+                                {ch.roleType !== 'narrator' && (
+                                  <button
+                                    onClick={() => removeCharVoice(ch.name)}
+                                    className="opacity-60 hover:text-red-500 cursor-pointer"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <select
+                              value={ch.voicePresetId}
+                              onChange={(e) => updateCharVoice(ch.name, e.target.value)}
+                              className="w-full px-2 py-1 rounded-lg border bg-transparent text-[11px]"
+                              style={{ borderColor: theme.border }}
+                            >
+                              {VOICE_PRESETS.map((vp) => (
+                                <option key={vp.id} value={vp.id}>
+                                  {lang === 'zh' ? vp.label : vp.labelEn}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

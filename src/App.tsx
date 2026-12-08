@@ -35,7 +35,7 @@ export function App() {
   const [nav, setNav] = useState<NavDestination>({ type: 'library', filter: 'all' });
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'sync' | 'ai' | 'mcp' | 'opds' | null>(null);
+  const [settingsTab, setSettingsTab] = useState<'general' | 'sync' | 'ai' | 'tts' | 'mcp' | 'opds' | null>(null);
   const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -52,14 +52,20 @@ export function App() {
       try {
         const saved = window.reedenAPI ? await window.reedenAPI.loadState() : loadLocalState();
         if (saved && saved.books && saved.books.length > 0) {
+          // Strip legacy demo mock sessions (sess_0 .. sess_28) so statistics reflect 100% real usage
+          const realSessions = (saved.readingSessions || []).filter(
+            (s) => !/^sess_\d{1,2}$/.test(s.id)
+          );
           setState((prev) => ({
             ...prev,
             ...saved,
+            readingSessions: realSessions,
             readerSettings: { ...prev.readerSettings, ...(saved.readerSettings || {}) },
             appSettings: {
               ...prev.appSettings,
               ...(saved.appSettings || {}),
               ai: { ...prev.appSettings.ai, ...(saved.appSettings?.ai || {}) },
+              tts: { ...prev.appSettings.tts!, ...(saved.appSettings?.tts || {}) },
               sync: { ...prev.appSettings.sync, ...(saved.appSettings?.sync || {}) },
             },
           }));
@@ -483,6 +489,15 @@ export function App() {
           book={activeBook}
           readerSettings={state.readerSettings}
           aiConfig={state.appSettings.ai}
+          ttsConfig={
+            state.appSettings.tts || {
+              provider: 'system',
+              apiKey: '',
+              region: 'eastasia',
+              defaultVoiceId: 'narrator_warm',
+              multiRoleEnabled: true,
+            }
+          }
           customFonts={customFonts}
           annotations={state.annotations}
           bookmarks={state.bookmarks}
@@ -498,6 +513,7 @@ export function App() {
           onUpdateHighlightRules={(rules) => setState((prev) => ({ ...prev, highlightRules: rules }))}
           onRecordSession={handleRecordSession}
           onOpenAISettings={() => setSettingsTab('ai')}
+          onOpenTtsSettings={() => setSettingsTab('tts')}
           onClose={() => setActiveBookId(null)}
         />
       )}

@@ -71,6 +71,8 @@ export interface BookItem {
   coverStyle: 'geometric' | 'classic' | 'minimal' | 'chinese';
   wordCount: number;
   isSample?: boolean;
+  /** Extracted character-to-voice assignments for multi-role TTS */
+  characterVoices?: BookCharacterVoice[];
   /** Stored chapters for built-in sample books or edited books */
   inlineChapters?: ChapterItem[];
 }
@@ -174,6 +176,37 @@ export interface ReaderSettings {
   comicSpread: boolean;
 }
 
+export type TtsEngineProvider = 'system' | 'azure' | 'aliyun' | 'aws_polly' | 'volcengine' | 'openai_http';
+
+export interface TtsEngineConfig {
+  provider: TtsEngineProvider;
+  apiKey: string;
+  region?: string;
+  appId?: string;
+  endpoint?: string;
+  model?: string;
+  defaultVoiceId: string;
+  multiRoleEnabled: boolean;
+}
+
+export interface BookCharacterVoice {
+  name: string;
+  roleType:
+    | 'narrator'
+    | 'male'
+    | 'deep_male'
+    | 'boy'
+    | 'female'
+    | 'mature_female'
+    | 'loli'
+    | 'child'
+    | 'elder_male'
+    | 'elder_female'
+    | 'woman';
+  voicePresetId: string;
+  mentions: number;
+}
+
 export interface AIConfig {
   provider: 'openai' | 'claude';
   baseUrl: string;
@@ -203,6 +236,7 @@ export interface AppSettings {
   privatePin: string;
   bookshelfView: BookshelfViewMode;
   ai: AIConfig;
+  tts?: TtsEngineConfig;
   sync: SyncSettings;
   mcpEnabled: boolean;
   mcpPort: number;

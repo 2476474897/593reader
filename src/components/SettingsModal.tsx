@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Cloud, Sparkles, Server, Globe, Sliders, Check, Download, RefreshCw, Type, Archive, Upload } from 'lucide-react';
-import { AppSettings, CustomFont, LibraryState } from '../types';
+import { X, Cloud, Sparkles, Server, Globe, Sliders, Check, Download, RefreshCw, Type, Archive, Upload, Volume2 } from 'lucide-react';
+import { AppSettings, CustomFont, LibraryState, TtsEngineConfig, TtsEngineProvider } from '../types';
 import { exportFullBackupZip, importFullBackupZip } from '../utils/backupZip';
+import { getVoicePreset, playTtsSegment, stopAllTtsPlayback, VOICE_PRESETS } from '../utils/ttsEngine';
 
 interface SettingsModalProps {
-  initialTab?: 'general' | 'sync' | 'ai' | 'mcp' | 'opds';
+  initialTab?: 'general' | 'sync' | 'ai' | 'tts' | 'mcp' | 'opds';
   appSettings: AppSettings;
   customFonts: CustomFont[];
   fullState: LibraryState;
@@ -33,7 +34,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDownloadOpdsBook,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'general' | 'sync' | 'ai' | 'mcp' | 'opds'>(initialTab);
+  const [tab, setTab] = useState<'general' | 'sync' | 'ai' | 'tts' | 'mcp' | 'opds'>(initialTab);
   const [syncMsg, setSyncMsg] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [mcpRunning, setMcpRunning] = useState(false);
@@ -109,10 +110,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const tabs = [
     { id: 'general', label: lang === 'zh' ? '通用与字体' : 'General', icon: Sliders },
     { id: 'sync', label: lang === 'zh' ? '多端云同步' : 'Sync', icon: Cloud },
+    { id: 'tts', label: lang === 'zh' ? '朗读引擎' : 'TTS Engine', icon: Volume2 },
     { id: 'ai', label: lang === 'zh' ? 'AI 阅读助手' : 'AI', icon: Sparkles },
     { id: 'mcp', label: lang === 'zh' ? 'MCP 服务' : 'MCP', icon: Server },
     { id: 'opds', label: lang === 'zh' ? 'OPDS 书库' : 'OPDS', icon: Globe },
   ] as const;
+
+  const ttsConfig: TtsEngineConfig = appSettings.tts || {
+    provider: 'system',
+    apiKey: '',
+    region: 'eastasia',
+    appId: '',
+    endpoint: 'https://api.openai.com/v1/audio/speech',
+    model: 'tts-1',
+    defaultVoiceId: 'narrator_warm',
+    multiRoleEnabled: true,
+  };
+
+  const updateTts = (patch: Partial<TtsEngineConfig>) => {
+    onUpdateAppSettings({ tts: { ...ttsConfig, ...patch } });
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-[var(--surface)] md:bg-black/50 md:backdrop-blur-xs flex items-center justify-center md:p-6">
@@ -477,6 +494,143 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
                 {syncMsg && <div className="p-3 rounded-lg bg-[var(--bg)] border border-[var(--border)]">{syncMsg}</div>}
+              </div>
+            )}
+
+            {tab === 'tts' && (
+              <div className="space-y-4">
+                <p className="text-[var(--muted)]">
+                  {lang === 'zh'
+                    ? '支持配置微软 Azure、火山引擎、阿里云、AWS Polly、OpenAI/DeepSeek/HTTP 朗读引擎；即使不配置外部密钥，也已内置 12 种角色音色（男女老少/老人/小孩/老婆婆/老爷爷/妇女/萝莉）离线可用。'
+                    : 'Configure Azure, Volcengine, Aliyun, AWS Polly, or OpenAI/HTTP TTS engines, or use 12 built-in offline character voice presets.'}
+                </p>
+
+                <div>
+                  <label className="block text-[var(--muted)] mb-1">{lang === 'zh' ? '朗读引擎' : 'TTS Engine'}</label>
+                  <select
+                    value={ttsConfig.provider}
+                    onChange={(e) => updateTts({ provider: e.target.value as TtsEngineProvider })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                  >
+                    <option value="system">内置离线多角色语音（免配置 · 12 种预置音色）</option>
+                    <option value="azure">微软 Azure Speech Neural TTS</option>
+                    <option value="volcengine">火山引擎（豆包语音 TTS）</option>
+                    <option value="aliyun">阿里云智能语音（NLS）</option>
+                    <option value="aws_polly">AWS Polly</option>
+                    <option value="openai_http">OpenAI / DeepSeek / 自定义 HTTP TTS</option>
+                  </select>
+                </div>
+
+                {ttsConfig.provider !== 'system' && (
+                  <div className="space-y-3 p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)]">
+                    {(ttsConfig.provider === 'azure' || ttsConfig.provider === 'aws_polly') && (
+                      <div>
+                        <label className="block text-[var(--muted)] mb-1">Region</label>
+                        <input
+                          value={ttsConfig.region || ''}
+                          onChange={(e) => updateTts({ region: e.target.value })}
+                          placeholder={ttsConfig.provider === 'azure' ? 'eastasia / eastus' : 'us-east-1'}
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                        />
+                      </div>
+                    )}
+                    {(ttsConfig.provider === 'volcengine' || ttsConfig.provider === 'aliyun') && (
+                      <div>
+                        <label className="block text-[var(--muted)] mb-1">AppID / AppKey</label>
+                        <input
+                          value={ttsConfig.appId || ''}
+                          onChange={(e) => updateTts({ appId: e.target.value })}
+                          placeholder="AppID / AppKey"
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                        />
+                      </div>
+                    )}
+                    {ttsConfig.provider === 'openai_http' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[var(--muted)] mb-1">Endpoint URL</label>
+                          <input
+                            value={ttsConfig.endpoint || ''}
+                            onChange={(e) => updateTts({ endpoint: e.target.value })}
+                            placeholder="https://api.openai.com/v1/audio/speech"
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[var(--muted)] mb-1">Model</label>
+                          <input
+                            value={ttsConfig.model || ''}
+                            onChange={(e) => updateTts({ model: e.target.value })}
+                            placeholder="tts-1"
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[var(--muted)] mb-1">API Key / Access Token</label>
+                      <input
+                        type="password"
+                        value={ttsConfig.apiKey}
+                        onChange={(e) => updateTts({ apiKey: e.target.value })}
+                        placeholder="Key / Token"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[var(--muted)]">{lang === 'zh' ? '内置预置音色库（点击试听）' : 'Built-in Voice Presets'}</label>
+                    <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ttsConfig.multiRoleEnabled}
+                        onChange={(e) => updateTts({ multiRoleEnabled: e.target.checked })}
+                      />
+                      {lang === 'zh' ? '开启多角色分声朗读' : 'Multi-Role Dialogue'}
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {VOICE_PRESETS.map((vp) => {
+                      const active = ttsConfig.defaultVoiceId === vp.id;
+                      return (
+                        <div
+                          key={vp.id}
+                          onClick={() => updateTts({ defaultVoiceId: vp.id })}
+                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
+                            active ? 'border-[var(--brand)] bg-[var(--brand)]/10' : 'border-[var(--border)] bg-[var(--bg)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-xs truncate">{lang === 'zh' ? vp.label : vp.labelEn}</div>
+                            <div className="text-[10px] text-[var(--muted)] truncate">{vp.azureVoice}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              stopAllTtsPlayback();
+                              playTtsSegment(
+                                vp.lang.startsWith('en')
+                                  ? 'Hello, welcome to Reeden audiobook reader.'
+                                  : `你好，我是${vp.label.split('·')[0].trim()}，很高兴为你朗读这本小说。`,
+                                vp,
+                                ttsConfig,
+                                1.0,
+                                window.speechSynthesis?.getVoices() || []
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-full text-[11px] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--brand)] shrink-0 cursor-pointer"
+                          >
+                            {lang === 'zh' ? '试听' : 'Test'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
 
