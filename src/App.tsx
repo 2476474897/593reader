@@ -491,7 +491,7 @@ export function App() {
           aiConfig={state.appSettings.ai}
           ttsConfig={
             state.appSettings.tts || {
-              provider: 'system',
+              provider: 'edge_neural',
               apiKey: '',
               region: 'eastasia',
               defaultVoiceId: 'narrator_warm',

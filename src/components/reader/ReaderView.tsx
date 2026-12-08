@@ -52,9 +52,11 @@ import { ComicReaderView } from './ComicReaderView';
 import { mobileAiChat, readBookBinaryIdb } from '../../utils/mobileStorage';
 import { playPageTurnSound } from '../../utils/pageTurnAudio';
 import {
+  AnalysisProgress,
   analyzeBookCharacters,
   getVoicePreset,
   playTtsSegment,
+  ROLE_TYPE_LABELS,
   segmentChapterForMultiRole,
   stopAllTtsPlayback,
   VOICE_PRESETS,
@@ -131,6 +133,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [analyzingChars, setAnalyzingChars] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
   const [charVoices, setCharVoices] = useState<BookCharacterVoice[]>(book.characterVoices || []);
   const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
   const [newCharName, setNewCharName] = useState('');
@@ -599,10 +602,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const handleAnalyzeCharacters = async () => {
     if (chapters.length === 0) return;
     setAnalyzingChars(true);
-    const res = await analyzeBookCharacters(chapters, aiConfig);
+    setAnalysisProgress({ currentChapter: 0, totalChapters: chapters.length, stage: '准备扫描全书…', foundCount: 0 });
+    const res = await analyzeBookCharacters(chapters, aiConfig, (p) => setAnalysisProgress(p));
     setCharVoices(res.characters);
     onUpdateBook(book.id, { characterVoices: res.characters });
     setAnalyzingChars(false);
+    setAnalysisProgress(null);
   };
 
   const updateCharVoice = (name: string, voicePresetId: string) => {
@@ -1371,26 +1376,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               )}
 
               {drawer === 'tts' && (
-                <div className="space-y-4">
-                  {/* Reeden Audiobook Vinyl Play Plate */}
-                  <div className="py-4 px-3 flex flex-col items-center justify-center rounded-2xl border" style={{ borderColor: theme.border, backgroundColor: theme.bg }}>
+                <div className="space-y-3.5">
+                  {currentSpeakerLabel && (
                     <div
-                      className={`w-20 h-20 rounded-full border-4 flex items-center justify-center shadow-lg ${
-                        ttsPlaying ? 'animate-spin' : ''
-                      }`}
-                      style={{
-                        borderColor: theme.accent,
-                        background: 'radial-gradient(circle, #2a241e 28%, #141210 68%, #2a241e 100%)',
-                        animationDuration: '7s',
-                      }}
+                      className="px-3 py-1.5 rounded-xl text-[11px] font-medium flex items-center gap-2 border"
+                      style={{ borderColor: theme.accent, backgroundColor: `${theme.accent}15`, color: theme.accent }}
                     >
-                      <div className="w-6 h-6 rounded-full border-2 border-[#D2AA6B] bg-[#FAF7F0]" />
+                      <Volume2 size={13} className="shrink-0" />
+                      <span className="truncate">{lang === 'zh' ? `正在朗读：${currentSpeakerLabel}` : `Speaking: ${currentSpeakerLabel}`}</span>
                     </div>
-                    <div className="mt-2.5 text-xs font-semibold truncate max-w-[220px]">{book.title}</div>
-                    <div className="text-[11px] opacity-70 truncate max-w-[220px] mt-0.5">
-                      {currentSpeakerLabel || currentChapter?.title}
-                    </div>
-                  </div>
+                  )}
 
                   <div className="flex gap-2">
                     <button
@@ -1413,7 +1408,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   {/* Default Voice Preset Selector */}
                   <div>
                     <label className="block opacity-70 mb-1">
-                      {lang === 'zh' ? '默认朗读音色（12 种内置）' : 'Default Voice Preset'}
+                      {lang === 'zh' ? '默认普通话真人音色（12 种）' : 'Default Mandarin Neural Voice'}
                     </label>
                     <select
                       value={ttsPresetId}
@@ -1462,7 +1457,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   {/* Full-Book Character Analysis & Multi-Role Voice Assignment */}
                   <div className="pt-2 border-t space-y-2.5" style={{ borderColor: theme.border }}>
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold">{lang === 'zh' ? '多角色配音分配' : 'Character Voices'}</span>
+                      <span className="font-semibold">
+                        {lang === 'zh' ? `全书角色配音（${Math.max(0, charVoices.length - 1)} 人）` : 'Character Voices'}
+                      </span>
                       <button
                         disabled={analyzingChars}
                         onClick={handleAnalyzeCharacters}
@@ -1472,13 +1469,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         <Sparkles size={11} />
                         {analyzingChars
                           ? lang === 'zh'
-                            ? '分析全书中...'
+                            ? '分批分析中...'
                             : 'Analyzing...'
                           : lang === 'zh'
                           ? '分析全书角色'
                           : 'Analyze Characters'}
                       </button>
                     </div>
+
+                    {analysisProgress && (
+                      <div className="p-2.5 rounded-xl border space-y-1.5" style={{ borderColor: theme.border, backgroundColor: theme.bg }}>
+                        <div className="flex justify-between text-[11px]">
+                          <span className="truncate">{analysisProgress.stage}</span>
+                          <span className="tabular-nums opacity-70">
+                            {Math.round((analysisProgress.currentChapter / Math.max(1, analysisProgress.totalChapters)) * 100)}%
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: theme.border }}>
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${Math.round((analysisProgress.currentChapter / Math.max(1, analysisProgress.totalChapters)) * 100)}%`,
+                              backgroundColor: theme.accent,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     {/* Add character manually */}
                     <form
@@ -1510,11 +1527,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     {charVoices.length === 0 ? (
                       <div className="p-3 rounded-xl border border-dashed text-[11px] opacity-70 text-center" style={{ borderColor: theme.border }}>
                         {lang === 'zh'
-                          ? '点击上方「分析全书角色」，自动提取小说所有人物并按男女/老少分配专属音色。'
-                          : 'Tap Analyze Characters to extract all characters and assign matching voices.'}
+                          ? '点击上方「分析全书角色」，分批扫描整本小说提取全部真实人物，自动判断男女/老少并分配真人普通话音色。'
+                          : 'Tap Analyze Characters to scan the entire book and assign Mandarin neural voices.'}
                       </div>
                     ) : (
-                      <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                      <div className="space-y-2 pb-4">
                         {charVoices.map((ch) => (
                           <div
                             key={ch.name}
@@ -1522,14 +1539,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             style={{ borderColor: theme.border, backgroundColor: theme.bg }}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-xs truncate">{ch.name}</span>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-semibold text-xs truncate">{ch.name}</span>
+                                <span
+                                  className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: `${theme.accent}18`, color: theme.accent }}
+                                >
+                                  {ROLE_TYPE_LABELS[ch.roleType] || ch.roleType}
+                                </span>
+                              </div>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <button
                                   onClick={() => {
                                     stopAllTtsPlayback();
                                     const vp = getVoicePreset(ch.voicePresetId);
                                     playTtsSegment(
-                                      `你好，我是${ch.name}。`,
+                                      `你好，我是${ch.name}，很高兴为你朗读。`,
                                       vp,
                                       ttsConfig,
                                       ttsRate,

@@ -117,7 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   ] as const;
 
   const ttsConfig: TtsEngineConfig = appSettings.tts || {
-    provider: 'system',
+    provider: 'edge_neural',
     apiKey: '',
     region: 'eastasia',
     appId: '',
@@ -512,7 +512,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => updateTts({ provider: e.target.value as TtsEngineProvider })}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   >
-                    <option value="system">内置离线多角色语音（免配置 · 12 种预置音色）</option>
+                    <option value="edge_neural">微软 Edge 真人情感神经语音（免费免 Key · 纯正普通话 · 推荐）</option>
+                    <option value="system">纯离线系统普通话语音（自动屏蔽粤语/机械音）</option>
                     <option value="azure">微软 Azure Speech Neural TTS</option>
                     <option value="volcengine">火山引擎（豆包语音 TTS）</option>
                     <option value="aliyun">阿里云智能语音（NLS）</option>
@@ -521,7 +522,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                {ttsConfig.provider !== 'system' && (
+                {ttsConfig.provider !== 'system' && ttsConfig.provider !== 'edge_neural' && (
                   <div className="space-y-3 p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)]">
                     {(ttsConfig.provider === 'azure' || ttsConfig.provider === 'aws_polly') && (
                       <div>

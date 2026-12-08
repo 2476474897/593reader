@@ -318,7 +318,7 @@ export function createDefaultState(): LibraryState {
         temperature: 0.5,
       },
       tts: {
-        provider: 'system',
+        provider: 'edge_neural',
         apiKey: '',
         region: 'eastasia',
         appId: '',

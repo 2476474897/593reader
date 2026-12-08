@@ -176,7 +176,7 @@ export interface ReaderSettings {
   comicSpread: boolean;
 }
 
-export type TtsEngineProvider = 'system' | 'azure' | 'aliyun' | 'aws_polly' | 'volcengine' | 'openai_http';
+export type TtsEngineProvider = 'edge_neural' | 'system' | 'azure' | 'aliyun' | 'aws_polly' | 'volcengine' | 'openai_http';
 
 export interface TtsEngineConfig {
   provider: TtsEngineProvider;
