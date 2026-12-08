@@ -169,6 +169,66 @@ export const StatisticsView: React.FC<StatisticsViewProps> = ({ books, sessions,
         </div>
       </div>
 
+      {/* Reading Achievements & Badges */}
+      <div className="p-6 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-3">
+        <h2 className="font-editorial text-base font-semibold">
+          {lang === 'zh' ? '阅读成就徽章' : 'Reading Achievements'}
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[
+            {
+              title: lang === 'zh' ? '初阅书香' : 'First Chapter',
+              desc: lang === 'zh' ? '累计阅读超过 1 小时' : 'Read over 1 hour',
+              unlocked: totalSeconds >= 3600,
+              tier: 'bronze',
+            },
+            {
+              title: lang === 'zh' ? '手不释卷' : 'Bookworm',
+              desc: lang === 'zh' ? '读完至少 1 本书' : 'Finish 1+ book',
+              unlocked: finishedBooks >= 1,
+              tier: 'silver',
+            },
+            {
+              title: lang === 'zh' ? '百页千行' : 'Page Turner',
+              desc: lang === 'zh' ? '累计翻页超过 100 页' : 'Turn 100+ pages',
+              unlocked: totalPages >= 100,
+              tier: 'gold',
+            },
+            {
+              title: lang === 'zh' ? '藏书大家' : 'Curator',
+              desc: lang === 'zh' ? '书库收藏 5 本以上' : 'Collect 5+ books',
+              unlocked: books.length >= 5,
+              tier: 'blackgold',
+            },
+          ].map((badge) => {
+            const tierColors: Record<string, string> = {
+              bronze: 'from-[#CD7F32] to-[#8C4A1C]',
+              silver: 'from-[#CBD5E1] to-[#64748B]',
+              gold: 'from-[#F5C76B] to-[#B7791F]',
+              blackgold: 'from-[#27211B] to-[#D2AA6B]',
+            };
+            return (
+              <div
+                key={badge.title}
+                className={`p-3.5 rounded-xl border flex items-center gap-3 ${
+                  badge.unlocked ? 'border-[var(--brand)]/40 bg-[var(--bg)]/70' : 'border-[var(--border)] opacity-45 grayscale'
+                }`}
+              >
+                <div
+                  className={`w-10 h-10 rounded-full bg-gradient-to-br ${tierColors[badge.tier]} text-white flex items-center justify-center shrink-0 shadow-sm`}
+                >
+                  <Award size={18} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">{badge.title}</div>
+                  <div className="text-[10px] text-[var(--muted)] truncate">{badge.desc}</div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Annual Reading Report Poster Modal */}
       {showAnnualPoster && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">

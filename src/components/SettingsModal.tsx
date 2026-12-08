@@ -255,6 +255,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[var(--muted)] mb-1">
+                      {lang === 'zh' ? '每日阅读提醒' : 'Daily Reading Reminder'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={!!appSettings.readingReminderEnabled}
+                        onChange={(e) => onUpdateAppSettings({ readingReminderEnabled: e.target.checked })}
+                      />
+                      <input
+                        type="time"
+                        value={appSettings.readingReminderTime || '21:30'}
+                        onChange={(e) => onUpdateAppSettings({ readingReminderTime: e.target.value })}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {/* Custom Fonts Import (Pro) */}
@@ -412,6 +430,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? '配置第三方 OpenAI 兼容或原生 Claude API 密钥，即可在阅读器中使用 AI 问答、章节无剧透总结、人物图谱、划词翻译与双语对照。'
                     : 'Bring your own OpenAI-compatible or native Claude API key for in-reader Q&A, spoiler-free summaries, character graphs, and translation.'}
                 </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { name: 'OpenAI', provider: 'openai' as const, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+                    { name: 'Claude', provider: 'claude' as const, baseUrl: 'https://api.anthropic.com', model: 'claude-3-5-sonnet-latest' },
+                    { name: 'DeepSeek', provider: 'openai' as const, baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+                    { name: 'Gemini', provider: 'openai' as const, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+                    { name: 'Kimi', provider: 'openai' as const, baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+                    { name: 'Ollama', provider: 'openai' as const, baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() =>
+                        onUpdateAppSettings({
+                          ai: { ...appSettings.ai, provider: preset.provider, baseUrl: preset.baseUrl, model: preset.model },
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)] hover:border-[var(--brand)] text-[11px] cursor-pointer"
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[var(--muted)] mb-1">Protocol</label>

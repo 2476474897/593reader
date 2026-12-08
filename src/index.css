@@ -67,6 +67,50 @@ body,
   letter-spacing: 0.04em;
 }
 
+.reeden-title-editorial .chapter-heading {
+  text-align: left;
+  border-left: 4px solid var(--reader-accent, #B14530);
+  padding-left: 0.7em;
+}
+
+.reeden-title-ornamental .chapter-heading {
+  border-top: 1px solid var(--reader-accent, #B14530);
+  border-bottom: 1px solid var(--reader-accent, #B14530);
+  padding: 0.45em 0;
+}
+
+.reeden-title-ribbon .chapter-heading {
+  display: inline-block;
+  background: color-mix(in srgb, var(--reader-accent, #B14530) 14%, transparent);
+  color: var(--reader-accent, #B14530);
+  padding: 0.35em 1.2em;
+  border-radius: 999px;
+}
+
+.reeden-title-minimal .chapter-heading {
+  font-size: 1.25em;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+
+.reeden-tex-linen {
+  background-image: repeating-linear-gradient(0deg, rgba(124, 110, 90, 0.04) 0px, rgba(124, 110, 90, 0.04) 1px, transparent 1px, transparent 4px),
+    repeating-linear-gradient(90deg, rgba(124, 110, 90, 0.03) 0px, rgba(124, 110, 90, 0.03) 1px, transparent 1px, transparent 4px);
+}
+
+.reeden-tex-parchment {
+  background-image: radial-gradient(rgba(160, 125, 75, 0.08) 1px, transparent 0);
+  background-size: 18px 18px;
+}
+
+.reeden-tex-grid {
+  background-image: linear-gradient(to right, rgba(124, 110, 90, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(124, 110, 90, 0.06) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
 .reeden-prose .chapter-subheading {
   font-size: 1.15em;
   font-weight: 500;

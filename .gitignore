@@ -4,5 +4,6 @@ dist-electron/
 release/
 ios/
 ios-build/
+android/
 .DS_Store
 *.log

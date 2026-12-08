@@ -47,6 +47,7 @@ import { DynamicEffectCanvas } from './DynamicEffectCanvas';
 import { PdfReaderView } from './PdfReaderView';
 import { ComicReaderView } from './ComicReaderView';
 import { mobileAiChat, readBookBinaryIdb } from '../../utils/mobileStorage';
+import { playPageTurnSound } from '../../utils/pageTurnAudio';
 
 interface ReaderViewProps {
   book: BookItem;
@@ -260,6 +261,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setChapterIdx(clamped);
     setActiveFootnote(null);
     setSelectionInfo(null);
+    playPageTurnSound(readerSettings.pageTurnSound || 'soft');
     pagesTurnedRef.current += 1;
     const pct = chapters.length > 0 ? Math.max(1, Math.round(((clamped + 1) / chapters.length) * 100)) : 0;
     onUpdateBook(book.id, {
@@ -607,6 +609,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             onClick={handleProseClick}
             onMouseUp={handleMouseUp}
             className={`flex-1 h-full overflow-y-auto ${
+              readerSettings.paperTexture && readerSettings.paperTexture !== 'none'
+                ? `reeden-tex-${readerSettings.paperTexture}`
+                : ''
+            } ${
               readerSettings.readingMode === 'vertical-rl' ? 'flex items-center justify-center p-6' : 'py-10'
             }`}
             style={{
@@ -635,6 +641,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ) : (
               <div
                 className={`mx-auto reeden-prose ${
+                  readerSettings.titleStyle ? `reeden-title-${readerSettings.titleStyle}` : ''
+                } ${
                   readerSettings.readingMode === 'two-page' ? 'max-w-6xl reeden-two-page' : 'max-w-3xl'
                 }`}
                 style={{
@@ -802,6 +810,47 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </div>
 
                   <div>
+                    <label className="block opacity-70 mb-1">{lang === 'zh' ? '章节标题样式 (Pro)' : 'Chapter Title Style'}</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['classic', 'editorial', 'ornamental', 'ribbon', 'minimal'] as const).map((ts) => (
+                        <button
+                          key={ts}
+                          onClick={() => onUpdateReaderSettings({ titleStyle: ts })}
+                          className="py-1 rounded border capitalize cursor-pointer text-[11px]"
+                          style={{
+                            borderColor: (readerSettings.titleStyle || 'classic') === ts ? theme.accent : theme.border,
+                            backgroundColor: (readerSettings.titleStyle || 'classic') === ts ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {ts}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block opacity-70 mb-1">{lang === 'zh' ? '翻页音效' : 'Page-Turn Sound'}</label>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['off', 'book', 'magazine', 'natural', 'quick', 'quiet', 'soft'] as const).map((snd) => (
+                        <button
+                          key={snd}
+                          onClick={() => {
+                            onUpdateReaderSettings({ pageTurnSound: snd });
+                            playPageTurnSound(snd);
+                          }}
+                          className="py-1 rounded border capitalize cursor-pointer text-[10px]"
+                          style={{
+                            borderColor: (readerSettings.pageTurnSound || 'soft') === snd ? theme.accent : theme.border,
+                            backgroundColor: (readerSettings.pageTurnSound || 'soft') === snd ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {snd}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
                     <label className="block opacity-70 mb-1">{lang === 'zh' ? '脚注弹窗样式' : 'Footnote Popup Style'}</label>
                     <div className="grid grid-cols-2 gap-1.5">
                       {(['paper', 'bubble', 'sticky', 'classic'] as const).map((fs) => (
@@ -841,6 +890,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         <div className="text-[10px] opacity-65 mt-0.5">Aa 书香</div>
                       </button>
                     ))}
+                  </div>
+
+                  <div>
+                    <label className="block opacity-70 mb-1.5">{lang === 'zh' ? '纸张纹理背景 (Pro)' : 'Paper Texture (Pro)'}</label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(['none', 'linen', 'parchment', 'grid'] as const).map((tex) => (
+                        <button
+                          key={tex}
+                          onClick={() => onUpdateReaderSettings({ paperTexture: tex })}
+                          className="py-1.5 rounded-lg border capitalize cursor-pointer text-[11px]"
+                          style={{
+                            borderColor: (readerSettings.paperTexture || 'none') === tex ? theme.accent : theme.border,
+                            backgroundColor: (readerSettings.paperTexture || 'none') === tex ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {tex}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div>
@@ -984,6 +1052,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
               {drawer === 'tts' && (
                 <div className="space-y-4">
+                  {/* Reeden Audiobook Vinyl Play Plate */}
+                  <div className="py-4 flex flex-col items-center justify-center rounded-2xl border" style={{ borderColor: theme.border, backgroundColor: theme.bg }}>
+                    <div
+                      className={`w-24 h-24 rounded-full border-4 flex items-center justify-center shadow-lg ${
+                        ttsPlaying ? 'animate-spin' : ''
+                      }`}
+                      style={{
+                        borderColor: theme.accent,
+                        background: 'radial-gradient(circle, #2a241e 28%, #141210 68%, #2a241e 100%)',
+                        animationDuration: '7s',
+                      }}
+                    >
+                      <div className="w-7 h-7 rounded-full border-2 border-[#D2AA6B] bg-[#FAF7F0]" />
+                    </div>
+                    <div className="mt-3 text-xs font-semibold truncate max-w-[200px]">{book.title}</div>
+                    <div className="text-[10px] opacity-65 truncate max-w-[200px]">{currentChapter?.title}</div>
+                  </div>
                   <button
                     onClick={toggleTts}
                     className="w-full py-2.5 rounded-xl font-semibold text-white cursor-pointer flex items-center justify-center gap-2"

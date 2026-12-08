@@ -373,6 +373,9 @@ export function createDefaultState(): LibraryState {
       footnoteStyle: 'paper',
       chineseConversion: 'none',
       dynamicEffect: 'none',
+      pageTurnSound: 'soft',
+      titleStyle: 'classic',
+      paperTexture: 'none',
       showInlineGlosses: false,
       customCss: '',
       pdfReflow: false,
@@ -386,6 +389,8 @@ export function createDefaultState(): LibraryState {
       appearance: 'light',
       dailyGoalMinutes: 30,
       yearlyGoalBooks: 24,
+      readingReminderEnabled: false,
+      readingReminderTime: '21:30',
       privatePin: '1234',
       bookshelfView: 'grid',
       ai: {

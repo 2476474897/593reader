@@ -50,8 +50,9 @@ function createWindow() {
     height: 880,
     minWidth: 960,
     minHeight: 640,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 16 } }
+      : {}),
     backgroundColor: '#F3EDE0',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

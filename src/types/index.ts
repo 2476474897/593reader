@@ -20,6 +20,12 @@ export type FootnoteStyle = 'paper' | 'bubble' | 'sticky' | 'classic';
 
 export type DynamicEffect = 'none' | 'snow' | 'rain' | 'leaves' | 'meteors';
 
+export type PageTurnSound = 'off' | 'book' | 'magazine' | 'natural' | 'quick' | 'quiet' | 'soft';
+
+export type ChapterTitleStyle = 'classic' | 'editorial' | 'ornamental' | 'ribbon' | 'minimal';
+
+export type PaperTexture = 'none' | 'linen' | 'parchment' | 'grid';
+
 export type ReadingMode = 'single' | 'two-page' | 'scroll' | 'vertical-rl';
 
 export type AppThemeMode = 'light' | 'dark' | 'system';
@@ -156,6 +162,9 @@ export interface ReaderSettings {
   footnoteStyle: FootnoteStyle;
   chineseConversion: 'none' | 's2t' | 't2s';
   dynamicEffect: DynamicEffect;
+  pageTurnSound?: PageTurnSound;
+  titleStyle?: ChapterTitleStyle;
+  paperTexture?: PaperTexture;
   showInlineGlosses: boolean;
   customCss: string;
   pdfReflow: boolean;
@@ -189,6 +198,8 @@ export interface AppSettings {
   appearance: AppThemeMode;
   dailyGoalMinutes: number;
   yearlyGoalBooks: number;
+  readingReminderEnabled?: boolean;
+  readingReminderTime?: string;
   privatePin: string;
   bookshelfView: BookshelfViewMode;
   ai: AIConfig;
