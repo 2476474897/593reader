@@ -184,13 +184,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setLoading(false);
         return;
       }
-      const parsed = await parseBookBuffer(buf, book.format, book.title);
-      if (cancelled) return;
-      if (parsed.comicPages && parsed.comicPages.length > 0) {
-        setComicPages(parsed.comicPages);
+      try {
+        const parsed = await parseBookBuffer(buf, book.format, book.title);
+        if (cancelled) return;
+        if (parsed.comicPages && parsed.comicPages.length > 0) {
+          setComicPages(parsed.comicPages);
+        }
+        setChapters(parsed.chapters);
+      } catch (err: any) {
+        if (cancelled) return;
+        setChapters([
+          {
+            id: 'parse_err',
+            title: book.title,
+            contentHtml: `<p>Unable to parse ${book.format.toUpperCase()}: ${err?.message || 'Unknown format error'}</p>`,
+            plainText: '',
+          },
+        ]);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setChapters(parsed.chapters);
-      setLoading(false);
     })();
     return () => {
       cancelled = true;
@@ -481,19 +494,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           paddingTop: 'env(safe-area-inset-top)',
         }}
       >
-        <div className="flex items-center gap-3 titlebar-no-drag min-w-0">
+        <div className="flex items-center gap-2 titlebar-no-drag min-w-0 shrink-0">
           <button
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ArrowLeft size={14} />
-            {t('backToShelf', lang)}
+            <ArrowLeft size={16} />
+            <span className="hidden sm:inline">{t('backToShelf', lang)}</span>
           </button>
-          <span className="text-xs font-semibold truncate max-w-xs">{book.title}</span>
-          {currentChapter && <span className="text-xs opacity-60 truncate max-w-xs hidden md:inline">· {currentChapter.title}</span>}
+          <span className="hidden md:inline text-xs font-semibold truncate max-w-xs">{book.title}</span>
+          {currentChapter && <span className="text-xs opacity-60 truncate max-w-xs hidden lg:inline">· {currentChapter.title}</span>}
         </div>
 
-        <div className="flex items-center gap-1 titlebar-no-drag">
+        <div className="flex items-center gap-0.5 sm:gap-1 titlebar-no-drag overflow-x-auto">
           <button
             onClick={() =>
               onAddBookmark({

@@ -135,6 +135,33 @@ function resolveRelativePath(baseDir: string, href: string): string {
   return out.join('/');
 }
 
+function findZipFile(zip: JSZip, targetPath: string): JSZip.JSZipObject | null {
+  const candidates = [targetPath];
+  try {
+    const decoded = decodeURIComponent(targetPath);
+    if (decoded !== targetPath) candidates.push(decoded);
+  } catch {
+    // ignore malformed URI
+  }
+  for (const c of candidates) {
+    const exact = zip.file(c);
+    if (exact) return exact;
+    const stripped = c.replace(/^\/+/, '');
+    const exact2 = zip.file(stripped);
+    if (exact2) return exact2;
+  }
+  const lowerTargets = new Set(candidates.map((c) => c.replace(/^\/+/, '').toLowerCase()));
+  for (const key of Object.keys(zip.files)) {
+    if (lowerTargets.has(key.toLowerCase())) return zip.files[key];
+  }
+  return null;
+}
+
+function getByLocalName(doc: Document, localName: string): Element[] {
+  const all = Array.from(doc.getElementsByTagName('*'));
+  return all.filter((el) => el.localName?.toLowerCase() === localName.toLowerCase());
+}
+
 /** Full EPUB parser preserving publisher styles, images, TOC, and inline footnotes */
 export async function parseEpubBuffer(data: Uint8Array, fallbackTitle: string): Promise<ParsedBookResult> {
   const zip = await JSZip.loadAsync(data);
@@ -142,82 +169,100 @@ export async function parseEpubBuffer(data: Uint8Array, fallbackTitle: string): 
 
   // 1. Find OPF via META-INF/container.xml
   let opfPath = '';
-  const containerFile = zip.file('META-INF/container.xml');
+  const containerFile = findZipFile(zip, 'META-INF/container.xml');
   if (containerFile) {
     const xml = parser.parseFromString(await containerFile.async('text'), 'application/xml');
-    const rootfile = xml.querySelector('rootfile');
+    const rootfile = getByLocalName(xml, 'rootfile')[0];
     opfPath = rootfile?.getAttribute('full-path') || '';
   }
   if (!opfPath) {
-    const found = Object.keys(zip.files).find((k) => k.endsWith('.opf'));
+    const found = Object.keys(zip.files).find((k) => k.toLowerCase().endsWith('.opf'));
     if (found) opfPath = found;
   }
 
-  if (!opfPath || !zip.file(opfPath)) {
-    throw new Error('Invalid EPUB: OPF manifest not found.');
-  }
-
-  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
-  const opfXml = parser.parseFromString(await zip.file(opfPath)!.async('text'), 'application/xml');
-
-  const title = opfXml.querySelector('title')?.textContent?.trim() || fallbackTitle;
-  const author = opfXml.querySelector('creator')?.textContent?.trim() || 'Unknown';
-  const description = opfXml.querySelector('description')?.textContent?.trim() || '';
-
-  const manifest = new Map<string, { href: string; mediaType: string; properties?: string }>();
-  opfXml.querySelectorAll('manifest > item').forEach((item) => {
-    const id = item.getAttribute('id') || '';
-    const href = item.getAttribute('href') || '';
-    const mediaType = item.getAttribute('media-type') || '';
-    const properties = item.getAttribute('properties') || '';
-    if (id && href) manifest.set(id, { href, mediaType, properties });
-  });
-
-  // Extract cover if present
+  let title = fallbackTitle;
+  let author = 'Unknown';
+  let description = '';
   let coverDataUrl: string | undefined;
-  let coverItem = Array.from(manifest.values()).find((m) => m.properties?.includes('cover-image'));
-  if (!coverItem) {
-    const metaCover = opfXml.querySelector('meta[name="cover"]')?.getAttribute('content');
-    if (metaCover && manifest.has(metaCover)) coverItem = manifest.get(metaCover);
-  }
-  if (coverItem) {
-    const coverFull = resolveRelativePath(opfDir, coverItem.href);
-    const cf = zip.file(coverFull);
-    if (cf) {
-      const b64 = await cf.async('base64');
-      coverDataUrl = `data:${coverItem.mediaType || 'image/jpeg'};base64,${b64}`;
+  let combinedCss = '';
+  const chapterPaths: string[] = [];
+
+  const opfFile = opfPath ? findZipFile(zip, opfPath) : null;
+  if (opfFile) {
+    const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+    const opfXml = parser.parseFromString(await opfFile.async('text'), 'application/xml');
+
+    title = getByLocalName(opfXml, 'title')[0]?.textContent?.trim() || fallbackTitle;
+    author = getByLocalName(opfXml, 'creator')[0]?.textContent?.trim() || 'Unknown';
+    description = getByLocalName(opfXml, 'description')[0]?.textContent?.trim() || '';
+
+    const manifest = new Map<string, { href: string; mediaType: string; properties?: string }>();
+    for (const item of getByLocalName(opfXml, 'item')) {
+      const id = item.getAttribute('id') || '';
+      const href = item.getAttribute('href') || '';
+      const mediaType = item.getAttribute('media-type') || '';
+      const properties = item.getAttribute('properties') || '';
+      if (id && href) manifest.set(id, { href, mediaType, properties });
+    }
+
+    // Extract cover if present
+    let coverItem = Array.from(manifest.values()).find((m) => m.properties?.includes('cover-image'));
+    if (!coverItem) {
+      const metaCover = getByLocalName(opfXml, 'meta')
+        .find((m) => m.getAttribute('name') === 'cover')
+        ?.getAttribute('content');
+      if (metaCover && manifest.has(metaCover)) coverItem = manifest.get(metaCover);
+    }
+    if (coverItem) {
+      const coverFull = resolveRelativePath(opfDir, coverItem.href);
+      const cf = findZipFile(zip, coverFull);
+      if (cf) {
+        const b64 = await cf.async('base64');
+        coverDataUrl = `data:${coverItem.mediaType || 'image/jpeg'};base64,${b64}`;
+      }
+    }
+
+    // Extract spine order
+    for (const ref of getByLocalName(opfXml, 'itemref')) {
+      const idref = ref.getAttribute('idref');
+      if (idref && manifest.has(idref)) {
+        const m = manifest.get(idref)!;
+        chapterPaths.push(resolveRelativePath(opfDir, m.href));
+      }
+    }
+
+    // Load CSS stylesheets from manifest
+    for (const m of manifest.values()) {
+      if (m.mediaType === 'text/css' || m.href.toLowerCase().endsWith('.css')) {
+        const cssFile = findZipFile(zip, resolveRelativePath(opfDir, m.href));
+        if (cssFile) {
+          const cssText = await cssFile.async('text');
+          combinedCss += `\n/* ${m.href} */\n${cssText}\n`;
+        }
+      }
     }
   }
 
-  // Extract spine order
-  const spineIds: string[] = [];
-  opfXml.querySelectorAll('spine > itemref').forEach((ref) => {
-    const idref = ref.getAttribute('idref');
-    if (idref) spineIds.push(idref);
-  });
-
-  // Load CSS stylesheets from manifest
-  let combinedCss = '';
-  for (const m of manifest.values()) {
-    if (m.mediaType === 'text/css') {
-      const cssFile = zip.file(resolveRelativePath(opfDir, m.href));
-      if (cssFile) {
-        const cssText = await cssFile.async('text');
-        // Scope safely so publisher CSS never breaks outer app chrome
-        combinedCss += `\n/* ${m.href} */\n${cssText}\n`;
-      }
+  // Fallback: if spine produced no files, scan all xhtml/html files in the EPUB archive
+  const resolvedFiles: Array<{ path: string; file: JSZip.JSZipObject }> = [];
+  for (const p of chapterPaths) {
+    const f = findZipFile(zip, p);
+    if (f && !f.dir) resolvedFiles.push({ path: f.name, file: f });
+  }
+  if (resolvedFiles.length === 0) {
+    const htmlKeys = Object.keys(zip.files)
+      .filter((k) => !zip.files[k].dir && /\.(xhtml|html|htm)$/i.test(k) && !k.startsWith('__MACOSX'))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    for (const k of htmlKeys) {
+      resolvedFiles.push({ path: k, file: zip.files[k] });
     }
   }
 
   const chapters: ChapterItem[] = [];
   let totalWords = 0;
 
-  for (let i = 0; i < spineIds.length; i++) {
-    const item = manifest.get(spineIds[i]);
-    if (!item) continue;
-    const fullPath = resolveRelativePath(opfDir, item.href);
-    const file = zip.file(fullPath);
-    if (!file) continue;
+  for (let i = 0; i < resolvedFiles.length; i++) {
+    const { path: fullPath, file } = resolvedFiles[i];
     const rawHtml = await file.async('text');
     const doc = parser.parseFromString(rawHtml, 'text/html');
 
@@ -228,7 +273,7 @@ export async function parseEpubBuffer(data: Uint8Array, fallbackTitle: string): 
       const src = img.getAttribute('src');
       if (src && !src.startsWith('data:') && !src.startsWith('http')) {
         const imgPath = resolveRelativePath(chapterDir, src);
-        const imgFile = zip.file(imgPath);
+        const imgFile = findZipFile(zip, imgPath);
         if (imgFile) {
           const ext = imgPath.split('.').pop()?.toLowerCase() || 'png';
           const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'svg' ? 'image/svg+xml' : `image/${ext}`;
