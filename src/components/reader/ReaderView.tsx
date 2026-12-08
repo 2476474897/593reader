@@ -1,0 +1,1367 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  List,
+  Search,
+  Type,
+  Palette,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Play,
+  Pause,
+  Wand2,
+  Edit3,
+  ChevronLeft,
+  ChevronRight,
+  X,
+  Plus,
+  Trash2,
+  Share2,
+  Languages,
+  BookA,
+  Copy,
+  Send,
+} from 'lucide-react';
+import {
+  AIConfig,
+  AnnotationItem,
+  BookItem,
+  BookmarkItem,
+  ChapterItem,
+  ComicPage,
+  CustomFont,
+  FootnoteStyle,
+  HighlightRule,
+  Language,
+  ReaderSettings,
+  ReplaceRule,
+  VocabItem,
+} from '../../types';
+import { HIGHLIGHT_COLORS, READER_THEMES } from '../../data/themes';
+import { parseBookBuffer } from '../../engines/bookParser';
+import { convertChinese } from '../../utils/chineseConvert';
+import { t } from '../../utils/i18n';
+import { DynamicEffectCanvas } from './DynamicEffectCanvas';
+import { PdfReaderView } from './PdfReaderView';
+import { ComicReaderView } from './ComicReaderView';
+
+interface ReaderViewProps {
+  book: BookItem;
+  readerSettings: ReaderSettings;
+  aiConfig: AIConfig;
+  customFonts: CustomFont[];
+  annotations: AnnotationItem[];
+  bookmarks: BookmarkItem[];
+  replaceRules: ReplaceRule[];
+  highlightRules: HighlightRule[];
+  lang: Language;
+  onUpdateReaderSettings: (patch: Partial<ReaderSettings>) => void;
+  onUpdateBook: (bookId: string, patch: Partial<BookItem>) => void;
+  onAddAnnotation: (ann: Omit<AnnotationItem, 'id' | 'createdAt'>) => void;
+  onAddBookmark: (bm: Omit<BookmarkItem, 'id' | 'createdAt'>) => void;
+  onAddVocab: (v: Omit<VocabItem, 'id' | 'createdAt'>) => void;
+  onUpdateReplaceRules: (rules: ReplaceRule[]) => void;
+  onUpdateHighlightRules: (rules: HighlightRule[]) => void;
+  onRecordSession: (bookId: string, durationSeconds: number, pagesTurned: number) => void;
+  onOpenAISettings: () => void;
+  onClose: () => void;
+}
+
+type DrawerType = 'none' | 'toc' | 'typography' | 'theme' | 'rules' | 'ai' | 'tts' | 'search' | 'editor';
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  book,
+  readerSettings,
+  aiConfig,
+  customFonts,
+  annotations,
+  bookmarks,
+  replaceRules,
+  highlightRules,
+  lang,
+  onUpdateReaderSettings,
+  onUpdateBook,
+  onAddAnnotation,
+  onAddBookmark,
+  onAddVocab,
+  onUpdateReplaceRules,
+  onUpdateHighlightRules,
+  onRecordSession,
+  onOpenAISettings,
+  onClose,
+}) => {
+  const [chapters, setChapters] = useState<ChapterItem[]>(book.inlineChapters || []);
+  const [comicPages, setComicPages] = useState<ComicPage[] | null>(null);
+  const [pdfBuffer, setPdfBuffer] = useState<Uint8Array | null>(null);
+  const [loading, setLoading] = useState(!book.inlineChapters);
+  const [chapterIdx, setChapterIdx] = useState(book.currentChapterIndex || 0);
+  const [drawer, setDrawer] = useState<DrawerType>('none');
+
+  // Interactive Pop-up Footnote state
+  const [activeFootnote, setActiveFootnote] = useState<{ text: string; x: number; y: number } | null>(null);
+
+  // Text selection toolbar state
+  const [selectionInfo, setSelectionInfo] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [showNoteInput, setShowNoteInput] = useState(false);
+
+  // TTS state
+  const [ttsPlaying, setTtsPlaying] = useState(false);
+  const [ttsRate, setTtsRate] = useState(1.0);
+  const [ttsVoiceName, setTtsVoiceName] = useState('');
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [sleepMinutes, setSleepMinutes] = useState(0);
+
+  // Auto-read state
+  const [autoReading, setAutoReading] = useState(false);
+  const [autoSpeed, setAutoSpeed] = useState(2);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // AI Drawer state
+  const [aiMessages, setAiMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const [aiInput, setAiInput] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+
+  // Editor state
+  const [editorText, setEditorText] = useState('');
+
+  // New rule inputs
+  const [newRulePattern, setNewRulePattern] = useState('');
+  const [newRuleReplacement, setNewRuleReplacement] = useState('');
+  const [newHlPattern, setNewHlPattern] = useState('');
+
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const startTimeRef = useRef<number>(Date.now());
+  const pagesTurnedRef = useRef<number>(1);
+
+  const theme = READER_THEMES.find((th) => th.id === readerSettings.themeId) || READER_THEMES[0];
+
+  // Record session on unmount
+  useEffect(() => {
+    startTimeRef.current = Date.now();
+    return () => {
+      window.speechSynthesis?.cancel();
+      const elapsed = Math.max(5, Math.round((Date.now() - startTimeRef.current) / 1000));
+      onRecordSession(book.id, elapsed, pagesTurnedRef.current);
+    };
+  }, [book.id]);
+
+  // Load voices for TTS
+  useEffect(() => {
+    const loadVoices = () => setVoices(window.speechSynthesis?.getVoices() || []);
+    loadVoices();
+    window.speechSynthesis?.addEventListener?.('voiceschanged', loadVoices);
+    return () => window.speechSynthesis?.removeEventListener?.('voiceschanged', loadVoices);
+  }, []);
+
+  // Load book content from disk if not inline
+  useEffect(() => {
+    if (book.inlineChapters && book.inlineChapters.length > 0) {
+      setChapters(book.inlineChapters);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    (async () => {
+      const buf = await window.reedenAPI?.readBookFile(book.id, book.format);
+      if (cancelled) return;
+      if (!buf) {
+        setChapters([{ id: 'err', title: book.title, contentHtml: '<p>Book file not found on disk.</p>', plainText: '' }]);
+        setLoading(false);
+        return;
+      }
+      if (book.format === 'pdf') {
+        setPdfBuffer(buf);
+        setLoading(false);
+        return;
+      }
+      const parsed = await parseBookBuffer(buf, book.format, book.title);
+      if (cancelled) return;
+      if (parsed.comicPages && parsed.comicPages.length > 0) {
+        setComicPages(parsed.comicPages);
+      }
+      setChapters(parsed.chapters);
+      setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [book.id, book.format]);
+
+  // Auto-read smooth scrolling
+  useEffect(() => {
+    if (!autoReading) return;
+    const id = window.setInterval(() => {
+      if (contentRef.current) {
+        contentRef.current.scrollTop += autoSpeed;
+      }
+    }, 35);
+    return () => window.clearInterval(id);
+  }, [autoReading, autoSpeed]);
+
+  // Sleep timer for TTS
+  useEffect(() => {
+    if (!ttsPlaying || sleepMinutes <= 0) return;
+    const timer = window.setTimeout(() => {
+      window.speechSynthesis?.cancel();
+      setTtsPlaying(false);
+    }, sleepMinutes * 60 * 1000);
+    return () => window.clearTimeout(timer);
+  }, [ttsPlaying, sleepMinutes]);
+
+  const currentChapter = chapters[chapterIdx] || chapters[0];
+
+  // Apply Chinese conversion + Replace Rules + Highlight Rules to rendered HTML
+  const processedHtml = useMemo(() => {
+    if (!currentChapter) return '';
+    let html = currentChapter.contentHtml;
+    if (readerSettings.chineseConversion !== 'none') {
+      html = convertChinese(html, readerSettings.chineseConversion);
+    }
+    for (const rule of replaceRules) {
+      if (!rule.enabled || !rule.pattern) continue;
+      try {
+        const re = rule.isRegex ? new RegExp(rule.pattern, 'g') : new RegExp(rule.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+        html = html.replace(re, rule.replacement);
+      } catch {
+        // ignore invalid regex
+      }
+    }
+    for (const hr of highlightRules) {
+      if (!hr.enabled || !hr.pattern) continue;
+      try {
+        const re = hr.isRegex
+          ? new RegExp(`(${hr.pattern})`, 'gi')
+          : new RegExp(`(${hr.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+        // Replace only text outside HTML tags
+        html = html.replace(/(>[^<]+<)/g, (seg) =>
+          seg.replace(
+            re,
+            `<mark style="background:${hr.color}33;border-bottom:2px solid ${hr.color};color:inherit;border-radius:2px;padding:0 2px;">$1</mark>`
+          )
+        );
+      } catch {
+        // ignore invalid regex
+      }
+    }
+    return html;
+  }, [currentChapter, readerSettings.chineseConversion, replaceRules, highlightRules]);
+
+  const goToChapter = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(chapters.length - 1, nextIdx));
+    setChapterIdx(clamped);
+    setActiveFootnote(null);
+    setSelectionInfo(null);
+    pagesTurnedRef.current += 1;
+    const pct = chapters.length > 0 ? Math.max(1, Math.round(((clamped + 1) / chapters.length) * 100)) : 0;
+    onUpdateBook(book.id, {
+      currentChapterIndex: clamped,
+      progress: pct,
+      status: pct >= 100 ? 'finished' : 'reading',
+      lastReadAt: Date.now(),
+    });
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  };
+
+  // Keyboard navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'ArrowRight') goToChapter(chapterIdx + 1);
+      if (e.key === 'ArrowLeft') goToChapter(chapterIdx - 1);
+      if (e.key === 'Escape') {
+        if (drawer !== 'none') setDrawer('none');
+        else if (activeFootnote) setActiveFootnote(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chapterIdx, chapters.length, drawer, activeFootnote]);
+
+  // Handle clicks inside prose (for Pop-up Footnotes!)
+  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    const fnEl = target.closest('.reeden-fn') as HTMLElement | null;
+    if (fnEl) {
+      e.stopPropagation();
+      const key = fnEl.getAttribute('data-fn') || fnEl.textContent?.trim() || '';
+      const fnText = currentChapter?.footnotes?.[key] || `Footnote ${key}`;
+      const rect = fnEl.getBoundingClientRect();
+      setActiveFootnote({
+        text: fnText,
+        x: Math.min(window.innerWidth - 320, Math.max(24, rect.left - 40)),
+        y: Math.min(window.innerHeight - 140, rect.bottom + 10),
+      });
+      return;
+    }
+    setActiveFootnote(null);
+  };
+
+  // Handle text selection for floating highlight/AI/share toolbar
+  const handleMouseUp = () => {
+    const sel = window.getSelection();
+    const text = sel?.toString().trim() || '';
+    if (text.length < 2) {
+      if (!showNoteInput) setSelectionInfo(null);
+      return;
+    }
+    const range = sel?.getRangeAt(0);
+    const rect = range?.getBoundingClientRect();
+    if (!rect) return;
+    setSelectionInfo({
+      text,
+      x: Math.min(window.innerWidth - 360, Math.max(20, rect.left + rect.width / 2 - 170)),
+      y: Math.max(64, rect.top - 52),
+    });
+  };
+
+  // Generate & export a Reeden-style Shareable Quote Card PNG
+  const exportShareCard = async (quoteText: string) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 900;
+    canvas.height = 560;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = theme.bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = theme.accent;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(36, 36, canvas.width - 72, canvas.height - 72);
+
+    ctx.fillStyle = theme.accent;
+    ctx.font = 'bold 54px Georgia, serif';
+    ctx.fillText('“', 72, 125);
+
+    ctx.fillStyle = theme.text;
+    ctx.font = '26px Georgia, "Songti SC", serif';
+    const words = quoteText.slice(0, 260).split('');
+    let line = '';
+    let y = 165;
+    for (const ch of words) {
+      const test = line + ch;
+      if (ctx.measureText(test).width > 740) {
+        ctx.fillText(line, 80, y);
+        line = ch;
+        y += 40;
+        if (y > 410) break;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, 80, y);
+
+    ctx.fillStyle = theme.muted;
+    ctx.font = '18px -apple-system, sans-serif';
+    ctx.fillText(`— ${book.title} · ${book.author}`, 80, 480);
+    ctx.fillStyle = theme.accent;
+    ctx.fillText('REEDEN', 750, 480);
+
+    const dataUrl = canvas.toDataURL('image/png');
+    const base64 = dataUrl.split(',')[1];
+    const bin = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    if (window.reedenAPI) {
+      await window.reedenAPI.saveExportFile(`${book.title}-quote.png`, bin, true);
+    }
+  };
+
+  // AI Request Helper
+  const sendAiPrompt = async (prompt: string) => {
+    const userMsg = { role: 'user' as const, content: prompt };
+    const nextHistory = [...aiMessages, userMsg];
+    setAiMessages(nextHistory);
+    setAiInput('');
+    setAiLoading(true);
+    setDrawer('ai');
+
+    const contextSnippet = (currentChapter?.plainText || '').slice(0, 4000);
+    const res = await window.reedenAPI?.aiChat({
+      ...aiConfig,
+      messages: [
+        {
+          role: 'system',
+          content: `You are Reeden AI Reading Assistant. The user is reading "${book.title}" by ${book.author}, chapter "${currentChapter?.title || ''}". Chapter excerpt:\n${contextSnippet}`,
+        },
+        ...nextHistory,
+      ],
+    });
+
+    setAiLoading(false);
+    if (res?.ok && res.content) {
+      setAiMessages((prev) => [...prev, { role: 'assistant', content: res.content! }]);
+    } else {
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: res?.error || 'Please configure your OpenAI or Claude API key in Settings → AI Assistant.',
+        },
+      ]);
+    }
+  };
+
+  // Start / Stop TTS
+  const toggleTts = () => {
+    if (!window.speechSynthesis) return;
+    if (ttsPlaying) {
+      window.speechSynthesis.cancel();
+      setTtsPlaying(false);
+      return;
+    }
+    const text = currentChapter?.plainText || '';
+    if (!text) return;
+    const utter = new SpeechSynthesisUtterance(text.slice(0, 8000));
+    utter.rate = ttsRate;
+    const chosen = voices.find((v) => v.name === ttsVoiceName);
+    if (chosen) utter.voice = chosen;
+    utter.onend = () => setTtsPlaying(false);
+    utter.onerror = () => setTtsPlaying(false);
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+    setTtsPlaying(true);
+  };
+
+  // Search matches across chapters
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const hits: Array<{ chapterIndex: number; title: string; excerpt: string }> = [];
+    chapters.forEach((ch, idx) => {
+      const pos = ch.plainText.toLowerCase().indexOf(q);
+      if (pos !== -1) {
+        const start = Math.max(0, pos - 30);
+        const end = Math.min(ch.plainText.length, pos + q.length + 50);
+        hits.push({ chapterIndex: idx, title: ch.title, excerpt: `…${ch.plainText.slice(start, end)}…` });
+      }
+    });
+    return hits.slice(0, 40);
+  }, [searchQuery, chapters]);
+
+  const footnoteStyleClass: Record<FootnoteStyle, string> = {
+    paper: 'rounded-xl shadow-xl border',
+    bubble: 'rounded-2xl shadow-lg border-2',
+    sticky: 'rounded-xs shadow-md border-l-4',
+    classic: 'rounded-none shadow-sm border',
+  };
+
+  const isBookmarked = bookmarks.some((b) => b.bookId === book.id && b.chapterIndex === chapterIdx);
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex flex-col select-text transition-colors duration-200"
+      style={{
+        backgroundColor: theme.bg,
+        color: theme.text,
+        ['--reader-accent' as any]: theme.accent,
+        ['--reader-border' as any]: theme.border,
+        ['--reader-para-spacing' as any]: `${readerSettings.paragraphSpacing}px`,
+        ['--reader-indent' as any]: `${readerSettings.textIndent}em`,
+      }}
+    >
+      <DynamicEffectCanvas effect={readerSettings.dynamicEffect} isDark={theme.isDark} />
+
+      {/* Top Reader Chrome Bar */}
+      <header
+        className="h-12 titlebar-drag pl-20 pr-4 flex items-center justify-between border-b shrink-0 z-30"
+        style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+      >
+        <div className="flex items-center gap-3 titlebar-no-drag min-w-0">
+          <button
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer"
+          >
+            <ArrowLeft size={14} />
+            {t('backToShelf', lang)}
+          </button>
+          <span className="text-xs font-semibold truncate max-w-xs">{book.title}</span>
+          {currentChapter && <span className="text-xs opacity-60 truncate max-w-xs hidden md:inline">· {currentChapter.title}</span>}
+        </div>
+
+        <div className="flex items-center gap-1 titlebar-no-drag">
+          <button
+            onClick={() =>
+              onAddBookmark({
+                bookId: book.id,
+                chapterIndex: chapterIdx,
+                chapterTitle: currentChapter?.title || book.title,
+                excerpt: (currentChapter?.plainText || '').slice(0, 90),
+              })
+            }
+            title={t('bookmark', lang)}
+            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
+            style={{ color: isBookmarked ? theme.accent : undefined }}
+          >
+            <Bookmark size={15} fill={isBookmarked ? theme.accent : 'none'} />
+          </button>
+          <button onClick={() => setDrawer(drawer === 'toc' ? 'none' : 'toc')} title={t('toc', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
+            <List size={15} />
+          </button>
+          <button onClick={() => setDrawer(drawer === 'search' ? 'none' : 'search')} title={t('searchInBook', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
+            <Search size={15} />
+          </button>
+          <button onClick={() => setDrawer(drawer === 'typography' ? 'none' : 'typography')} title={t('typography', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
+            <Type size={15} />
+          </button>
+          <button onClick={() => setDrawer(drawer === 'theme' ? 'none' : 'theme')} title={t('theme', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
+            <Palette size={15} />
+          </button>
+          <button onClick={() => setDrawer(drawer === 'rules' ? 'none' : 'rules')} title={t('replaceRules', lang)} className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer">
+            <Wand2 size={15} />
+          </button>
+          <button
+            onClick={() => setDrawer(drawer === 'tts' ? 'none' : 'tts')}
+            title={t('tts', lang)}
+            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
+            style={{ color: ttsPlaying ? theme.accent : undefined }}
+          >
+            {ttsPlaying ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          </button>
+          <button
+            onClick={() => setAutoReading(!autoReading)}
+            title={t('autoRead', lang)}
+            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
+            style={{ color: autoReading ? theme.accent : undefined }}
+          >
+            {autoReading ? <Pause size={15} /> : <Play size={15} />}
+          </button>
+          <button
+            onClick={() => {
+              setEditorText(currentChapter?.contentHtml || '');
+              setDrawer(drawer === 'editor' ? 'none' : 'editor');
+            }}
+            title={t('editor', lang)}
+            className="p-1.5 rounded-lg hover:bg-black/8 cursor-pointer"
+          >
+            <Edit3 size={15} />
+          </button>
+          <button
+            onClick={() => setDrawer(drawer === 'ai' ? 'none' : 'ai')}
+            title={t('aiAssistant', lang)}
+            className="ml-1 px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+            style={{ backgroundColor: `${theme.accent}22`, color: theme.accent }}
+          >
+            <Sparkles size={13} /> AI
+          </button>
+        </div>
+      </header>
+
+      {/* Main Reading Area */}
+      <div className="flex-1 relative overflow-hidden flex">
+        {loading ? (
+          <div className="flex-1 flex items-center justify-center text-sm opacity-60">Opening book...</div>
+        ) : pdfBuffer ? (
+          <div className="flex-1 overflow-hidden">
+            <PdfReaderView
+              data={pdfBuffer}
+              settings={readerSettings}
+              theme={theme}
+              initialPage={book.currentPage || 1}
+              onPageChange={(page, total) => {
+                onUpdateBook(book.id, {
+                  currentPage: page,
+                  totalPages: total,
+                  progress: Math.round((page / Math.max(1, total)) * 100),
+                  status: page >= total ? 'finished' : 'reading',
+                  lastReadAt: Date.now(),
+                });
+              }}
+              onUpdateSettings={onUpdateReaderSettings}
+            />
+          </div>
+        ) : comicPages ? (
+          <div className="flex-1 overflow-hidden">
+            <ComicReaderView
+              pages={comicPages}
+              settings={readerSettings}
+              theme={theme}
+              initialPage={book.currentPage || 1}
+              onPageChange={(page, total) => {
+                onUpdateBook(book.id, {
+                  currentPage: page,
+                  totalPages: total,
+                  progress: Math.round((page / Math.max(1, total)) * 100),
+                  status: page >= total ? 'finished' : 'reading',
+                  lastReadAt: Date.now(),
+                });
+              }}
+              onUpdateSettings={onUpdateReaderSettings}
+            />
+          </div>
+        ) : (
+          <div
+            ref={contentRef}
+            onClick={handleProseClick}
+            onMouseUp={handleMouseUp}
+            className={`flex-1 h-full overflow-y-auto ${
+              readerSettings.readingMode === 'vertical-rl' ? 'flex items-center justify-center p-6' : 'py-10'
+            }`}
+            style={{
+              paddingLeft: readerSettings.readingMode === 'vertical-rl' ? undefined : `${readerSettings.marginX}px`,
+              paddingRight: readerSettings.readingMode === 'vertical-rl' ? undefined : `${readerSettings.marginX}px`,
+            }}
+          >
+            {readerSettings.customCss && <style>{readerSettings.customCss}</style>}
+
+            {readerSettings.readingMode === 'vertical-rl' ? (
+              <div
+                className="w-full h-full max-w-5xl rounded-lg border-2 p-2 overflow-hidden relative"
+                style={{ borderColor: `${theme.accent}55`, backgroundColor: theme.surface }}
+              >
+                <div
+                  className="w-full h-full border reeden-prose reeden-vertical"
+                  style={{
+                    borderColor: `${theme.accent}33`,
+                    fontFamily: readerSettings.fontFamily,
+                    fontSize: `${readerSettings.fontSize}px`,
+                    lineHeight: readerSettings.lineHeight,
+                  }}
+                  dangerouslySetInnerHTML={{ __html: processedHtml }}
+                />
+              </div>
+            ) : (
+              <div
+                className={`mx-auto reeden-prose ${
+                  readerSettings.readingMode === 'two-page' ? 'max-w-6xl reeden-two-page' : 'max-w-3xl'
+                }`}
+                style={{
+                  fontFamily: readerSettings.fontFamily,
+                  fontSize: `${readerSettings.fontSize}px`,
+                  lineHeight: readerSettings.lineHeight,
+                }}
+                dangerouslySetInnerHTML={{ __html: processedHtml }}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Right Side Drawer (TOC / Typography / Theme / Rules / TTS / Search / AI / Editor) */}
+        {drawer !== 'none' && (
+          <aside
+            className="w-80 shrink-0 border-l flex flex-col overflow-hidden z-30 shadow-xl"
+            style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+          >
+            <div className="px-4 py-3 border-b flex items-center justify-between text-xs font-semibold" style={{ borderColor: theme.border }}>
+              <span className="uppercase tracking-wider">{drawer}</span>
+              <button onClick={() => setDrawer('none')} className="p-1 rounded hover:bg-black/10 cursor-pointer">
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+              {drawer === 'toc' && (
+                <div className="space-y-1">
+                  {chapters.map((ch, idx) => (
+                    <button
+                      key={ch.id}
+                      onClick={() => goToChapter(idx)}
+                      className={`w-full text-left px-3 py-2 rounded-lg truncate cursor-pointer ${
+                        idx === chapterIdx ? 'font-bold' : 'opacity-75 hover:opacity-100'
+                      }`}
+                      style={idx === chapterIdx ? { backgroundColor: `${theme.accent}20`, color: theme.accent } : undefined}
+                    >
+                      {ch.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {drawer === 'typography' && (
+                <div className="space-y-4">
+                  <div>
+                    <label className="block opacity-70 mb-1.5">{lang === 'zh' ? '排版模式' : 'Layout Mode'}</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          { id: 'two-page', label: t('twoPage', lang) },
+                          { id: 'single', label: t('singlePage', lang) },
+                          { id: 'scroll', label: t('scrollMode', lang) },
+                          { id: 'vertical-rl', label: t('verticalMode', lang) },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          onClick={() => onUpdateReaderSettings({ readingMode: m.id })}
+                          className="px-2.5 py-1.5 rounded-lg border text-center cursor-pointer"
+                          style={{
+                            borderColor: readerSettings.readingMode === m.id ? theme.accent : theme.border,
+                            backgroundColor: readerSettings.readingMode === m.id ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block opacity-70 mb-1">{lang === 'zh' ? '字体' : 'Font Family'}</label>
+                    <select
+                      value={readerSettings.fontFamily}
+                      onChange={(e) => onUpdateReaderSettings({ fontFamily: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
+                      style={{ borderColor: theme.border }}
+                    >
+                      <option value='Georgia, "Songti SC", "Noto Serif SC", serif'>Editorial Serif (宋体 / Georgia)</option>
+                      <option value='"Kaiti SC", "STKaiti", Georgia, serif'>Classical Kai (楷体)</option>
+                      <option value='-apple-system, "PingFang SC", Inter, sans-serif'>Clean Sans (苹方 / Inter)</option>
+                      {customFonts.map((f) => (
+                        <option key={f.fileName} value={`"${f.name}", serif`}>
+                          {f.name} (Custom)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="flex justify-between opacity-70 mb-1">
+                      <span>{lang === 'zh' ? '字号' : 'Font Size'}</span>
+                      <span>{readerSettings.fontSize}px</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={13}
+                      max={32}
+                      value={readerSettings.fontSize}
+                      onChange={(e) => onUpdateReaderSettings({ fontSize: Number(e.target.value) })}
+                      className="w-full accent-[#B14530]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="flex justify-between opacity-70 mb-1">
+                      <span>{lang === 'zh' ? '行距' : 'Line Height'}</span>
+                      <span>{readerSettings.lineHeight.toFixed(2)}</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={1.3}
+                      max={2.5}
+                      step={0.05}
+                      value={readerSettings.lineHeight}
+                      onChange={(e) => onUpdateReaderSettings({ lineHeight: Number(e.target.value) })}
+                      className="w-full accent-[#B14530]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="flex justify-between opacity-70 mb-1">
+                      <span>{lang === 'zh' ? '左右页边距' : 'Margins'}</span>
+                      <span>{readerSettings.marginX}px</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={16}
+                      max={140}
+                      value={readerSettings.marginX}
+                      onChange={(e) => onUpdateReaderSettings({ marginX: Number(e.target.value) })}
+                      className="w-full accent-[#B14530]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block opacity-70 mb-1">{lang === 'zh' ? '简繁转换' : 'Chinese Script'}</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'none', label: '原版' },
+                          { id: 's2t', label: '简 → 繁' },
+                          { id: 't2s', label: '繁 → 简' },
+                        ] as const
+                      ).map((c) => (
+                        <button
+                          key={c.id}
+                          onClick={() => onUpdateReaderSettings({ chineseConversion: c.id })}
+                          className="py-1 rounded border cursor-pointer"
+                          style={{
+                            borderColor: readerSettings.chineseConversion === c.id ? theme.accent : theme.border,
+                            backgroundColor: readerSettings.chineseConversion === c.id ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block opacity-70 mb-1">{lang === 'zh' ? '脚注弹窗样式' : 'Footnote Popup Style'}</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['paper', 'bubble', 'sticky', 'classic'] as const).map((fs) => (
+                        <button
+                          key={fs}
+                          onClick={() => onUpdateReaderSettings({ footnoteStyle: fs })}
+                          className="py-1 rounded border capitalize cursor-pointer"
+                          style={{
+                            borderColor: readerSettings.footnoteStyle === fs ? theme.accent : theme.border,
+                            backgroundColor: readerSettings.footnoteStyle === fs ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {fs}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {drawer === 'theme' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-2">
+                    {READER_THEMES.map((th) => (
+                      <button
+                        key={th.id}
+                        onClick={() => onUpdateReaderSettings({ themeId: th.id })}
+                        className="p-2.5 rounded-xl border text-left cursor-pointer transition-transform hover:scale-[1.02]"
+                        style={{
+                          backgroundColor: th.bg,
+                          color: th.text,
+                          borderColor: th.id === theme.id ? th.accent : th.border,
+                          boxShadow: th.id === theme.id ? `0 0 0 2px ${th.accent}` : undefined,
+                        }}
+                      >
+                        <div className="font-semibold text-[11px]">{lang === 'zh' ? th.nameZh : th.name}</div>
+                        <div className="text-[10px] opacity-65 mt-0.5">Aa 书香</div>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="block opacity-70 mb-1.5">{lang === 'zh' ? '动态主题特效 (Pro)' : 'Dynamic Effects (Pro)'}</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['none', 'snow', 'rain', 'leaves', 'meteors'] as const).map((ef) => (
+                        <button
+                          key={ef}
+                          onClick={() => onUpdateReaderSettings({ dynamicEffect: ef })}
+                          className="py-1.5 rounded-lg border capitalize cursor-pointer"
+                          style={{
+                            borderColor: readerSettings.dynamicEffect === ef ? theme.accent : theme.border,
+                            backgroundColor: readerSettings.dynamicEffect === ef ? `${theme.accent}18` : undefined,
+                          }}
+                        >
+                          {ef}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {drawer === 'rules' && (
+                <div className="space-y-5">
+                  <div className="space-y-2">
+                    <div className="font-semibold">{lang === 'zh' ? '内容替换规则 (Pro)' : 'Replace Rules (Pro)'}</div>
+                    <div className="flex gap-1.5">
+                      <input
+                        placeholder="Pattern / Regex"
+                        value={newRulePattern}
+                        onChange={(e) => setNewRulePattern(e.target.value)}
+                        className="flex-1 px-2 py-1 rounded border bg-transparent"
+                        style={{ borderColor: theme.border }}
+                      />
+                      <input
+                        placeholder="Replace with"
+                        value={newRuleReplacement}
+                        onChange={(e) => setNewRuleReplacement(e.target.value)}
+                        className="w-24 px-2 py-1 rounded border bg-transparent"
+                        style={{ borderColor: theme.border }}
+                      />
+                      <button
+                        onClick={() => {
+                          if (!newRulePattern) return;
+                          onUpdateReplaceRules([
+                            ...replaceRules,
+                            {
+                              id: `rr_${Date.now()}`,
+                              name: newRulePattern,
+                              pattern: newRulePattern,
+                              replacement: newRuleReplacement,
+                              isRegex: true,
+                              enabled: true,
+                            },
+                          ]);
+                          setNewRulePattern('');
+                          setNewRuleReplacement('');
+                        }}
+                        className="p-1.5 rounded bg-[#B14530] text-white cursor-pointer"
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                    {replaceRules.map((r) => (
+                      <div key={r.id} className="flex items-center justify-between p-2 rounded border" style={{ borderColor: theme.border }}>
+                        <label className="flex items-center gap-2 truncate">
+                          <input
+                            type="checkbox"
+                            checked={r.enabled}
+                            onChange={() =>
+                              onUpdateReplaceRules(replaceRules.map((x) => (x.id === r.id ? { ...x, enabled: !x.enabled } : x)))
+                            }
+                          />
+                          <span className="truncate font-mono">{r.pattern}</span>
+                        </label>
+                        <button
+                          onClick={() => onUpdateReplaceRules(replaceRules.filter((x) => x.id !== r.id))}
+                          className="opacity-60 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="font-semibold">{lang === 'zh' ? '自动高亮规则 (Pro)' : 'Auto-Highlight Rules (Pro)'}</div>
+                    <div className="flex gap-1.5">
+                      <input
+                        placeholder="Keyword (e.g. Bennet)"
+                        value={newHlPattern}
+                        onChange={(e) => setNewHlPattern(e.target.value)}
+                        className="flex-1 px-2 py-1 rounded border bg-transparent"
+                        style={{ borderColor: theme.border }}
+                      />
+                      <button
+                        onClick={() => {
+                          if (!newHlPattern) return;
+                          onUpdateHighlightRules([
+                            ...highlightRules,
+                            {
+                              id: `hr_${Date.now()}`,
+                              name: newHlPattern,
+                              pattern: newHlPattern,
+                              isRegex: false,
+                              color: '#B14530',
+                              enabled: true,
+                            },
+                          ]);
+                          setNewHlPattern('');
+                        }}
+                        className="p-1.5 rounded bg-[#B14530] text-white cursor-pointer"
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                    {highlightRules.map((hr) => (
+                      <div key={hr.id} className="flex items-center justify-between p-2 rounded border" style={{ borderColor: theme.border }}>
+                        <label className="flex items-center gap-2 truncate">
+                          <input
+                            type="checkbox"
+                            checked={hr.enabled}
+                            onChange={() =>
+                              onUpdateHighlightRules(highlightRules.map((x) => (x.id === hr.id ? { ...x, enabled: !x.enabled } : x)))
+                            }
+                          />
+                          <span className="truncate">{hr.name}</span>
+                        </label>
+                        <button
+                          onClick={() => onUpdateHighlightRules(highlightRules.filter((x) => x.id !== hr.id))}
+                          className="opacity-60 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {drawer === 'tts' && (
+                <div className="space-y-4">
+                  <button
+                    onClick={toggleTts}
+                    className="w-full py-2.5 rounded-xl font-semibold text-white cursor-pointer flex items-center justify-center gap-2"
+                    style={{ backgroundColor: theme.accent }}
+                  >
+                    {ttsPlaying ? <Pause size={14} /> : <Play size={14} />}
+                    {ttsPlaying ? (lang === 'zh' ? '停止朗读' : 'Stop Reading') : lang === 'zh' ? '开始朗读本章' : 'Read Chapter Aloud'}
+                  </button>
+                  <div>
+                    <label className="block opacity-70 mb-1">Voice</label>
+                    <select
+                      value={ttsVoiceName}
+                      onChange={(e) => setTtsVoiceName(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
+                      style={{ borderColor: theme.border }}
+                    >
+                      <option value="">System Default Voice</option>
+                      {voices.map((v) => (
+                        <option key={v.name} value={v.name}>
+                          {v.name} ({v.lang})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="flex justify-between opacity-70 mb-1">
+                      <span>Speed</span>
+                      <span>{ttsRate.toFixed(1)}x</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.1}
+                      value={ttsRate}
+                      onChange={(e) => setTtsRate(Number(e.target.value))}
+                      className="w-full accent-[#B14530]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block opacity-70 mb-1">Sleep Timer (minutes, 0 = off)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={180}
+                      value={sleepMinutes}
+                      onChange={(e) => setSleepMinutes(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
+                      style={{ borderColor: theme.border }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {drawer === 'search' && (
+                <div className="space-y-3">
+                  <input
+                    autoFocus
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={lang === 'zh' ? '全文搜索关键词...' : 'Search in book...'}
+                    className="w-full px-3 py-2 rounded-lg border bg-transparent outline-none"
+                    style={{ borderColor: theme.border }}
+                  />
+                  <div className="space-y-2">
+                    {searchResults.map((hit, i) => (
+                      <button
+                        key={i}
+                        onClick={() => goToChapter(hit.chapterIndex)}
+                        className="w-full text-left p-2.5 rounded-lg border hover:opacity-90 cursor-pointer"
+                        style={{ borderColor: theme.border }}
+                      >
+                        <div className="font-semibold text-[11px]" style={{ color: theme.accent }}>
+                          {hit.title}
+                        </div>
+                        <div className="opacity-75 mt-0.5 line-clamp-2">{hit.excerpt}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {drawer === 'editor' && (
+                <div className="space-y-3 flex flex-col h-full">
+                  <div className="text-[11px] opacity-75">
+                    {lang === 'zh' ? '内置章节编辑器 (Pro)：直接修改当前章节 HTML/文本并保存' : 'Built-in Chapter Editor (Pro)'}
+                  </div>
+                  <textarea
+                    value={editorText}
+                    onChange={(e) => setEditorText(e.target.value)}
+                    className="w-full h-96 p-2.5 rounded-lg border bg-transparent font-mono text-[11px] outline-none"
+                    style={{ borderColor: theme.border }}
+                  />
+                  <button
+                    onClick={() => {
+                      const updated = chapters.map((ch, idx) =>
+                        idx === chapterIdx
+                          ? { ...ch, contentHtml: editorText, plainText: editorText.replace(/<[^>]+>/g, ' ').trim() }
+                          : ch
+                      );
+                      setChapters(updated);
+                      onUpdateBook(book.id, { inlineChapters: updated });
+                      setDrawer('none');
+                    }}
+                    className="py-2 rounded-lg font-semibold text-white cursor-pointer"
+                    style={{ backgroundColor: theme.accent }}
+                  >
+                    {lang === 'zh' ? '保存修改' : 'Save Chapter Changes'}
+                  </button>
+                </div>
+              )}
+
+              {drawer === 'ai' && (
+                <div className="flex flex-col h-full space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      onClick={() => sendAiPrompt('Summarize this chapter clearly without spoiling future chapters.')}
+                      className="px-2.5 py-1 rounded-full border hover:opacity-80 cursor-pointer"
+                      style={{ borderColor: theme.border }}
+                    >
+                      {lang === 'zh' ? '无剧透总结' : 'Spoiler-Free Summary'}
+                    </button>
+                    <button
+                      onClick={() => sendAiPrompt('List the main characters in this chapter and describe their relationships.')}
+                      className="px-2.5 py-1 rounded-full border hover:opacity-80 cursor-pointer"
+                      style={{ borderColor: theme.border }}
+                    >
+                      {lang === 'zh' ? '人物关系图谱' : 'Characters'}
+                    </button>
+                    <button
+                      onClick={onOpenAISettings}
+                      className="px-2.5 py-1 rounded-full border opacity-70 hover:opacity-100 cursor-pointer"
+                      style={{ borderColor: theme.border }}
+                    >
+                      API Config
+                    </button>
+                  </div>
+
+                  <div className="flex-1 space-y-2.5 overflow-y-auto">
+                    {aiMessages.map((m, i) => (
+                      <div
+                        key={i}
+                        className={`p-3 rounded-xl whitespace-pre-wrap leading-relaxed ${
+                          m.role === 'user' ? 'ml-6 font-medium' : 'mr-2'
+                        }`}
+                        style={{
+                          backgroundColor: m.role === 'user' ? `${theme.accent}18` : theme.bg,
+                          border: `1px solid ${theme.border}`,
+                        }}
+                      >
+                        {m.content}
+                      </div>
+                    ))}
+                    {aiLoading && <div className="opacity-60 italic">Thinking...</div>}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (aiInput.trim()) sendAiPrompt(aiInput.trim());
+                    }}
+                    className="flex gap-1.5 pt-2"
+                  >
+                    <input
+                      value={aiInput}
+                      onChange={(e) => setAiInput(e.target.value)}
+                      placeholder={lang === 'zh' ? '向 AI 提问本章内容...' : 'Ask AI about this book...'}
+                      className="flex-1 px-3 py-1.5 rounded-lg border bg-transparent outline-none"
+                      style={{ borderColor: theme.border }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={aiLoading}
+                      className="p-2 rounded-lg text-white cursor-pointer"
+                      style={{ backgroundColor: theme.accent }}
+                    >
+                      <Send size={13} />
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Bottom Progress & Chapter Nav Bar */}
+      {!pdfBuffer && !comicPages && (
+        <footer
+          className="h-10 px-6 border-t flex items-center justify-between text-[11px] shrink-0 z-30"
+          style={{ backgroundColor: theme.surface, borderColor: theme.border, color: theme.muted }}
+        >
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => goToChapter(chapterIdx - 1)}
+              disabled={chapterIdx <= 0}
+              className="inline-flex items-center gap-0.5 hover:opacity-100 disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronLeft size={14} /> Prev
+            </button>
+            <button
+              onClick={() => goToChapter(chapterIdx + 1)}
+              disabled={chapterIdx >= chapters.length - 1}
+              className="inline-flex items-center gap-0.5 hover:opacity-100 disabled:opacity-30 cursor-pointer"
+            >
+              Next <ChevronRight size={14} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3 w-72">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, chapters.length - 1)}
+              value={chapterIdx}
+              onChange={(e) => goToChapter(Number(e.target.value))}
+              className="flex-1 accent-[#B14530]"
+            />
+            <span className="tabular-nums shrink-0">
+              {chapterIdx + 1} / {Math.max(1, chapters.length)} ({book.progress}%)
+            </span>
+          </div>
+
+          <div className="tabular-nums">{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+        </footer>
+      )}
+
+      {/* Interactive In-Place Pop-up Footnote Card */}
+      {activeFootnote && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`fixed z-50 w-72 p-4 text-xs leading-relaxed ${footnoteStyleClass[readerSettings.footnoteStyle]}`}
+          style={{
+            left: activeFootnote.x,
+            top: activeFootnote.y,
+            backgroundColor: readerSettings.footnoteStyle === 'sticky' ? '#FFF8D6' : theme.surface,
+            color: readerSettings.footnoteStyle === 'sticky' ? '#27211B' : theme.text,
+            borderColor: theme.accent,
+          }}
+        >
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: theme.accent }}>
+              Footnote
+            </span>
+            <button onClick={() => setActiveFootnote(null)} className="opacity-60 hover:opacity-100 cursor-pointer">
+              <X size={12} />
+            </button>
+          </div>
+          <p className="font-editorial">{activeFootnote.text}</p>
+        </div>
+      )}
+
+      {/* Floating Selection Toolbar (Highlight, Note, Vocab, AI Explain/Translate, Share Card) */}
+      {selectionInfo && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 rounded-xl shadow-2xl border p-2 space-y-2"
+          style={{
+            left: selectionInfo.x,
+            top: selectionInfo.y,
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            {(['terracotta', 'amber', 'sage', 'sky', 'plum'] as const).map((col) => (
+              <button
+                key={col}
+                title={`Highlight (${col})`}
+                onClick={() => {
+                  onAddAnnotation({
+                    bookId: book.id,
+                    bookTitle: book.title,
+                    chapterIndex: chapterIdx,
+                    chapterTitle: currentChapter?.title || book.title,
+                    text: selectionInfo.text,
+                    note: '',
+                    color: col,
+                    style: 'highlight',
+                    tags: [],
+                  });
+                  setSelectionInfo(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+                className="w-5 h-5 rounded-full cursor-pointer border border-white/40 hover:scale-110 transition"
+                style={{ backgroundColor: HIGHLIGHT_COLORS[col].underline }}
+              />
+            ))}
+            <div className="w-px h-4 mx-1" style={{ backgroundColor: theme.border }} />
+            <button
+              onClick={() => setShowNoteInput(!showNoteInput)}
+              title="Add Note"
+              className="px-2 py-1 rounded text-[11px] hover:bg-black/10 cursor-pointer"
+            >
+              Note
+            </button>
+            <button
+              onClick={() => {
+                onAddVocab({
+                  word: selectionInfo.text.slice(0, 40),
+                  definition: 'Saved from reader — click AI to define in context.',
+                  context: selectionInfo.text,
+                  bookTitle: book.title,
+                });
+                setSelectionInfo(null);
+              }}
+              title="Save to Vocabulary"
+              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+            >
+              <BookA size={13} />
+            </button>
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(selectionInfo.text);
+                setSelectionInfo(null);
+              }}
+              title="Copy"
+              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+            >
+              <Copy size={13} />
+            </button>
+            <button
+              onClick={() => {
+                sendAiPrompt(`Translate and briefly explain this passage:\n"${selectionInfo.text}"`);
+                setSelectionInfo(null);
+              }}
+              title="AI Translate"
+              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+            >
+              <Languages size={13} />
+            </button>
+            <button
+              onClick={() => {
+                sendAiPrompt(`Explain the meaning and literary context of:\n"${selectionInfo.text}"`);
+                setSelectionInfo(null);
+              }}
+              title="AI Explain"
+              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              style={{ color: theme.accent }}
+            >
+              <Sparkles size={13} />
+            </button>
+            <button
+              onClick={() => {
+                exportShareCard(selectionInfo.text);
+                setSelectionInfo(null);
+              }}
+              title="Export Share Card PNG"
+              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+            >
+              <Share2 size={13} />
+            </button>
+          </div>
+
+          {showNoteInput && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onAddAnnotation({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  chapterIndex: chapterIdx,
+                  chapterTitle: currentChapter?.title || book.title,
+                  text: selectionInfo.text,
+                  note: noteDraft,
+                  color: 'terracotta',
+                  style: 'underline',
+                  tags: [],
+                });
+                setNoteDraft('');
+                setShowNoteInput(false);
+                setSelectionInfo(null);
+              }}
+              className="flex gap-1.5"
+            >
+              <input
+                autoFocus
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder="Write a thought..."
+                className="flex-1 px-2 py-1 text-xs rounded border bg-transparent outline-none"
+                style={{ borderColor: theme.border }}
+              />
+              <button type="submit" className="px-2.5 py-1 rounded text-xs text-white cursor-pointer" style={{ backgroundColor: theme.accent }}>
+                Save
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

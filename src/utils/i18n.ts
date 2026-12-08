@@ -1,0 +1,56 @@
+import { Language } from '../types';
+
+const dict: Record<string, { en: string; zh: string }> = {
+  home: { en: 'Home', zh: '首页' },
+  statistics: { en: 'Statistics', zh: '统计' },
+  notes: { en: 'Notes', zh: '笔记' },
+  library: { en: 'Library', zh: '书库' },
+  allBooks: { en: 'All Books', zh: '全部书籍' },
+  shelved: { en: 'Shelved', zh: '书架' },
+  unread: { en: 'Unread', zh: '未读' },
+  reading: { en: 'Reading', zh: '在读' },
+  toRead: { en: 'To Read', zh: '想读' },
+  finished: { en: 'Finished', zh: '已读完' },
+  privateBooks: { en: 'Private Books', zh: '私密书架' },
+  tags: { en: 'Tags', zh: '标签' },
+  newTag: { en: '+ New Tag', zh: '+ 新建标签' },
+  category: { en: 'Category', zh: '分类' },
+  createCategory: { en: '+ Create Category', zh: '+ 创建分类' },
+  bookshelf: { en: 'Bookshelf', zh: '书架' },
+  importBooks: { en: 'Import', zh: '导入书籍' },
+  scanFolder: { en: 'Scan Folder', zh: '扫描文件夹' },
+  opds: { en: 'Cloud / OPDS', zh: '云书库 / OPDS' },
+  settings: { en: 'Settings', zh: '设置' },
+  notRead: { en: 'Not Read', zh: '未读' },
+  continueReading: { en: 'Continue Reading', zh: '继续阅读' },
+  dailyGoal: { en: 'Daily Reading Goal', zh: '每日阅读目标' },
+  yearlyGoal: { en: 'Yearly Book Goal', zh: '年度读书目标' },
+  recentBooks: { en: 'Recently Added', zh: '最近添加' },
+  searchBooks: { en: 'Search books...', zh: '搜索书籍...' },
+  proUnlocked: { en: 'Lifetime Pro Unlocked', zh: '终身版 Pro 已解锁' },
+  toc: { en: 'Contents', zh: '目录' },
+  typography: { en: 'Typography', zh: '排版' },
+  theme: { en: 'Theme', zh: '主题' },
+  aiAssistant: { en: 'AI Assistant', zh: 'AI 助手' },
+  tts: { en: 'Read Aloud', zh: '听书朗读' },
+  replaceRules: { en: 'Rules', zh: '替换/高亮规则' },
+  editor: { en: 'Editor', zh: '编辑文本' },
+  autoRead: { en: 'Auto Read', zh: '自动阅读' },
+  searchInBook: { en: 'Search', zh: '全文搜索' },
+  bookmark: { en: 'Bookmark', zh: '书签' },
+  backToShelf: { en: 'Bookshelf', zh: '返回书架' },
+  twoPage: { en: 'Two-Page Spread', zh: '双页排版' },
+  singlePage: { en: 'Single Page', zh: '单页排版' },
+  scrollMode: { en: 'Continuous Scroll', zh: '连续滚动' },
+  verticalMode: { en: 'Vertical Classical', zh: '竖排古籍' },
+  pdfReflow: { en: 'PDF Reflow (Pro)', zh: 'PDF 重排 (Pro)' },
+  exportNotes: { en: 'Export Notes', zh: '导出笔记' },
+  noteRoaming: { en: 'Note Roaming', zh: '笔记漫游' },
+  batchClean: { en: 'Batch Cleanup', zh: '批量整理' },
+};
+
+export function t(key: string, lang: Language): string {
+  const entry = dict[key];
+  if (!entry) return key;
+  return entry[lang] || entry.en;
+}

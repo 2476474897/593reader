@@ -1,0 +1,387 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AnnotationItem,
+  AppSettings,
+  BookFormat,
+  BookItem,
+  BookmarkItem,
+  CustomFont,
+  LibraryState,
+  ReaderSettings,
+  VocabItem,
+} from './types';
+import { createDefaultState } from './data/sampleBooks';
+import { parseBookBuffer } from './engines/bookParser';
+import { NavDestination, Sidebar } from './components/Sidebar';
+import { HomeView } from './components/HomeView';
+import { BookshelfView } from './components/BookshelfView';
+import { NotesView } from './components/NotesView';
+import { StatisticsView } from './components/StatisticsView';
+import { SettingsModal } from './components/SettingsModal';
+import { ReaderView } from './components/reader/ReaderView';
+
+export function App() {
+  const [state, setState] = useState<LibraryState>(() => createDefaultState());
+  const [loaded, setLoaded] = useState(false);
+  const [nav, setNav] = useState<NavDestination>({ type: 'library', filter: 'all' });
+  const [activeBookId, setActiveBookId] = useState<string | null>(null);
+  const [privateUnlocked, setPrivateUnlocked] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'general' | 'sync' | 'ai' | 'mcp' | 'opds' | null>(null);
+  const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
+
+  // Load persisted local-first library state + custom fonts
+  useEffect(() => {
+    (async () => {
+      try {
+        const saved = await window.reedenAPI?.loadState();
+        if (saved && saved.books && saved.books.length > 0) {
+          setState((prev) => ({
+            ...prev,
+            ...saved,
+            readerSettings: { ...prev.readerSettings, ...(saved.readerSettings || {}) },
+            appSettings: {
+              ...prev.appSettings,
+              ...(saved.appSettings || {}),
+              ai: { ...prev.appSettings.ai, ...(saved.appSettings?.ai || {}) },
+              sync: { ...prev.appSettings.sync, ...(saved.appSettings?.sync || {}) },
+            },
+          }));
+        }
+        const fonts = await window.reedenAPI?.listCustomFonts();
+        if (fonts) setCustomFonts(fonts);
+      } catch {
+        // Fallback to default state in browser preview
+      } finally {
+        setLoaded(true);
+      }
+    })();
+  }, []);
+
+  // Inject @font-face for imported custom fonts
+  useEffect(() => {
+    const id = 'reeden-custom-fonts';
+    let el = document.getElementById(id) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = id;
+      document.head.appendChild(el);
+    }
+    el.textContent = customFonts
+      .map((f) => `@font-face { font-family: "${f.name}"; src: url("${f.dataUrl}"); }`)
+      .join('\n');
+  }, [customFonts]);
+
+  // Persist state whenever it changes
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setTimeout(() => {
+      window.reedenAPI?.saveState(state);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [state, loaded]);
+
+  // Apply light / dark class on root
+  const isDark = state.appSettings.appearance === 'dark';
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+  }, [isDark]);
+
+  const lang = state.appSettings.language;
+
+  // Import books helper
+  const ingestImportedFiles = async (
+    files: Array<{ id: string; fileName: string; ext: string; fileSize: number; data: Uint8Array }>
+  ) => {
+    if (!files || files.length === 0) return;
+    const newBooks: BookItem[] = [];
+    for (const f of files) {
+      const format = f.ext as BookFormat;
+      let title = f.fileName;
+      let author = 'Unknown';
+      let coverDataUrl: string | undefined;
+      let description: string | undefined;
+      let wordCount = f.fileSize;
+      try {
+        if (format !== 'pdf') {
+          const parsed = await parseBookBuffer(f.data, format, f.fileName);
+          if (parsed.title) title = parsed.title;
+          if (parsed.author) author = parsed.author;
+          if (parsed.coverDataUrl) coverDataUrl = parsed.coverDataUrl;
+          if (parsed.description) description = parsed.description;
+          if (parsed.wordCount) wordCount = parsed.wordCount;
+        }
+      } catch {
+        // Keep filename fallback
+      }
+      newBooks.push({
+        id: f.id,
+        title,
+        author,
+        format,
+        fileSize: f.fileSize,
+        addedAt: Date.now(),
+        progress: 0,
+        currentChapterIndex: 0,
+        currentPage: 1,
+        totalPages: 1,
+        status: 'unread',
+        shelved: true,
+        isPrivate: false,
+        tags: [],
+        category: format === 'cbz' || format === 'cbr' ? 'Comics' : 'Fiction',
+        description,
+        coverDataUrl,
+        coverSeed: Math.floor(Math.random() * 100),
+        coverStyle: /[\u4e00-\u9fff]/.test(title) ? 'chinese' : 'geometric',
+        wordCount,
+      });
+    }
+    setState((prev) => ({ ...prev, books: [...newBooks, ...prev.books] }));
+  };
+
+  const handleImportBooks = async () => {
+    if (!window.reedenAPI) return;
+    const files = await window.reedenAPI.openBooksDialog();
+    await ingestImportedFiles(files);
+  };
+
+  const handleScanFolder = async () => {
+    if (!window.reedenAPI) return;
+    const folder = await window.reedenAPI.openFolderDialog();
+    if (!folder) return;
+    const files = await window.reedenAPI.scanFolderForBooks(folder);
+    await ingestImportedFiles(files);
+  };
+
+  const handleDownloadOpdsBook = async (url: string, title: string) => {
+    if (!window.reedenAPI) return;
+    const res = await window.reedenAPI.opdsDownloadBook(url, title, 'epub');
+    if (res.ok && res.book) {
+      await ingestImportedFiles([res.book]);
+      setSettingsTab(null);
+      setNav({ type: 'library', filter: 'all' });
+    }
+  };
+
+  const handleUpdateBook = (bookId: string, patch: Partial<BookItem>) => {
+    setState((prev) => ({
+      ...prev,
+      books: prev.books.map((b) => (b.id === bookId ? { ...b, ...patch } : b)),
+    }));
+  };
+
+  const handleDeleteBooks = (bookIds: string[]) => {
+    const toDelete = state.books.filter((b) => bookIds.includes(b.id));
+    toDelete.forEach((b) => {
+      if (!b.isSample) window.reedenAPI?.deleteBookFile(b.id, b.format);
+    });
+    setState((prev) => ({
+      ...prev,
+      books: prev.books.filter((b) => !bookIds.includes(b.id)),
+    }));
+  };
+
+  const handleUpdateReaderSettings = (patch: Partial<ReaderSettings>) => {
+    setState((prev) => ({ ...prev, readerSettings: { ...prev.readerSettings, ...patch } }));
+  };
+
+  const handleUpdateAppSettings = (patch: Partial<AppSettings>) => {
+    setState((prev) => ({ ...prev, appSettings: { ...prev.appSettings, ...patch } }));
+  };
+
+  const handleAddAnnotation = (ann: Omit<AnnotationItem, 'id' | 'createdAt'>) => {
+    setState((prev) => ({
+      ...prev,
+      annotations: [{ ...ann, id: `ann_${Date.now()}`, createdAt: Date.now() }, ...prev.annotations],
+    }));
+  };
+
+  const handleAddBookmark = (bm: Omit<BookmarkItem, 'id' | 'createdAt'>) => {
+    setState((prev) => ({
+      ...prev,
+      bookmarks: [{ ...bm, id: `bm_${Date.now()}`, createdAt: Date.now() }, ...prev.bookmarks],
+    }));
+  };
+
+  const handleAddVocab = (v: Omit<VocabItem, 'id' | 'createdAt'>) => {
+    setState((prev) => ({
+      ...prev,
+      vocabulary: [{ ...v, id: `voc_${Date.now()}`, createdAt: Date.now() }, ...prev.vocabulary],
+    }));
+  };
+
+  const handleRecordSession = (bookId: string, durationSeconds: number, pagesTurned: number) => {
+    const now = new Date();
+    setState((prev) => ({
+      ...prev,
+      readingSessions: [
+        ...prev.readingSessions,
+        {
+          id: `sess_${Date.now()}`,
+          bookId,
+          date: now.toISOString().slice(0, 10),
+          hour: now.getHours(),
+          durationSeconds,
+          pagesTurned,
+        },
+      ],
+    }));
+  };
+
+  // Compute filtered books for current nav
+  const { shelfTitle, shelfBooks, isPrivateView } = useMemo(() => {
+    const publicBooks = state.books.filter((b) => !b.isPrivate);
+    if (nav.type === 'tag') {
+      return { shelfTitle: `# ${nav.tag}`, shelfBooks: publicBooks.filter((b) => b.tags.includes(nav.tag)), isPrivateView: false };
+    }
+    if (nav.type === 'category') {
+      return { shelfTitle: nav.category, shelfBooks: publicBooks.filter((b) => b.category === nav.category), isPrivateView: false };
+    }
+    if (nav.type === 'library') {
+      if (nav.filter === 'private') {
+        return {
+          shelfTitle: lang === 'zh' ? '私密书架' : 'Private Books',
+          shelfBooks: state.books.filter((b) => b.isPrivate),
+          isPrivateView: true,
+        };
+      }
+      if (nav.filter === 'all') return { shelfTitle: lang === 'zh' ? '全部书籍' : 'Bookshelf', shelfBooks: publicBooks, isPrivateView: false };
+      if (nav.filter === 'shelved') return { shelfTitle: lang === 'zh' ? '书架' : 'Shelved', shelfBooks: publicBooks.filter((b) => b.shelved), isPrivateView: false };
+      return {
+        shelfTitle: nav.filter.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+        shelfBooks: publicBooks.filter((b) => b.status === nav.filter),
+        isPrivateView: false,
+      };
+    }
+    return { shelfTitle: 'Bookshelf', shelfBooks: publicBooks, isPrivateView: false };
+  }, [nav, state.books, lang]);
+
+  const activeBook = activeBookId ? state.books.find((b) => b.id === activeBookId) || null : null;
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+      <Sidebar
+        nav={nav}
+        onSelectNav={setNav}
+        books={state.books}
+        tags={state.tags}
+        categories={state.categories}
+        lang={lang}
+        isDark={isDark}
+        onToggleDark={() => handleUpdateAppSettings({ appearance: isDark ? 'light' : 'dark' })}
+        onAddTag={(tag) => setState((prev) => ({ ...prev, tags: prev.tags.includes(tag) ? prev.tags : [...prev.tags, tag] }))}
+        onAddCategory={(cat) =>
+          setState((prev) => ({ ...prev, categories: prev.categories.includes(cat) ? prev.categories : [...prev.categories, cat] }))
+        }
+        onOpenSettings={() => setSettingsTab('general')}
+      />
+
+      <main className="flex-1 h-full overflow-hidden">
+        {nav.type === 'home' && (
+          <HomeView
+            books={state.books}
+            sessions={state.readingSessions}
+            dailyGoalMinutes={state.appSettings.dailyGoalMinutes}
+            yearlyGoalBooks={state.appSettings.yearlyGoalBooks}
+            lang={lang}
+            onOpenBook={(b) => setActiveBookId(b.id)}
+            onImportBooks={handleImportBooks}
+          />
+        )}
+
+        {nav.type === 'statistics' && (
+          <StatisticsView books={state.books} sessions={state.readingSessions} lang={lang} />
+        )}
+
+        {nav.type === 'notes' && (
+          <NotesView
+            annotations={state.annotations}
+            vocabulary={state.vocabulary}
+            lang={lang}
+            onDeleteAnnotation={(id) =>
+              setState((prev) => ({ ...prev, annotations: prev.annotations.filter((a) => a.id !== id) }))
+            }
+            onDeleteVocab={(id) =>
+              setState((prev) => ({ ...prev, vocabulary: prev.vocabulary.filter((v) => v.id !== id) }))
+            }
+          />
+        )}
+
+        {(nav.type === 'library' || nav.type === 'tag' || nav.type === 'category') && (
+          <BookshelfView
+            title={shelfTitle}
+            books={shelfBooks}
+            allCategories={state.categories}
+            allTags={state.tags}
+            viewMode={state.appSettings.bookshelfView}
+            onChangeViewMode={(mode) => handleUpdateAppSettings({ bookshelfView: mode })}
+            lang={lang}
+            isPrivateView={isPrivateView}
+            privateUnlocked={privateUnlocked}
+            privatePin={state.appSettings.privatePin}
+            onUnlockPrivate={() => setPrivateUnlocked(true)}
+            onOpenBook={(b) => setActiveBookId(b.id)}
+            onUpdateBook={handleUpdateBook}
+            onDeleteBooks={handleDeleteBooks}
+            onImportBooks={handleImportBooks}
+            onScanFolder={handleScanFolder}
+            onOpenOpds={() => setSettingsTab('opds')}
+          />
+        )}
+      </main>
+
+      {/* Fullscreen Reader Overlay */}
+      {activeBook && (
+        <ReaderView
+          book={activeBook}
+          readerSettings={state.readerSettings}
+          aiConfig={state.appSettings.ai}
+          customFonts={customFonts}
+          annotations={state.annotations}
+          bookmarks={state.bookmarks}
+          replaceRules={state.replaceRules}
+          highlightRules={state.highlightRules}
+          lang={lang}
+          onUpdateReaderSettings={handleUpdateReaderSettings}
+          onUpdateBook={handleUpdateBook}
+          onAddAnnotation={handleAddAnnotation}
+          onAddBookmark={handleAddBookmark}
+          onAddVocab={handleAddVocab}
+          onUpdateReplaceRules={(rules) => setState((prev) => ({ ...prev, replaceRules: rules }))}
+          onUpdateHighlightRules={(rules) => setState((prev) => ({ ...prev, highlightRules: rules }))}
+          onRecordSession={handleRecordSession}
+          onOpenAISettings={() => setSettingsTab('ai')}
+          onClose={() => setActiveBookId(null)}
+        />
+      )}
+
+      {/* Settings / Sync / AI / MCP / OPDS Modal */}
+      {settingsTab && (
+        <SettingsModal
+          initialTab={settingsTab}
+          appSettings={state.appSettings}
+          customFonts={customFonts}
+          fullState={state}
+          onUpdateAppSettings={handleUpdateAppSettings}
+          onImportFonts={async () => {
+            const added = await window.reedenAPI?.openFontDialog();
+            if (added && added.length > 0) setCustomFonts((prev) => [...prev, ...added]);
+          }}
+          onMergeSyncedState={(remote) => {
+            setState((prev) => ({
+              ...prev,
+              books: remote.books || prev.books,
+              annotations: remote.annotations || prev.annotations,
+              bookmarks: remote.bookmarks || prev.bookmarks,
+              readingSessions: remote.readingSessions || prev.readingSessions,
+            }));
+          }}
+          onDownloadOpdsBook={handleDownloadOpdsBook}
+          onClose={() => setSettingsTab(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;
