@@ -329,16 +329,7 @@ export function createDefaultState(): LibraryState {
         createdAt: Date.now() - 3600000 * 4,
       },
     ],
-    replaceRules: [
-      {
-        id: 'rr_1',
-        name: 'Clean extra blank lines',
-        pattern: '\\n{3,}',
-        replacement: '\\n\\n',
-        isRegex: true,
-        enabled: true,
-      },
-    ],
+    replaceRules: [],
     highlightRules: [
       {
         id: 'hr_1',
