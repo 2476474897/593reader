@@ -151,7 +151,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   return (
     <div className="h-full flex flex-col overflow-hidden" onClick={() => setMenuBookId(null)}>
       {/* Top Toolbar */}
-      <header className="px-7 pt-5 pb-3.5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)]/70 shrink-0">
+      <header className="px-4 md:px-7 pt-3 md:pt-5 pb-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)]/70 shrink-0">
         <div className="flex items-center gap-3">
           <h1 className="font-editorial text-2xl font-semibold tracking-tight">{title}</h1>
           <span className="text-xs text-[var(--muted)] px-2 py-0.5 rounded-full bg-[var(--secondary)]">
@@ -239,11 +239,11 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             OPDS
           </button>
 
-          {/* Scan Folder */}
+          {/* Scan Folder (Desktop only) */}
           <button
             onClick={onScanFolder}
             title={t('scanFolder', lang)}
-            className="p-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] hover:bg-[var(--secondary)] cursor-pointer"
+            className="hidden md:inline-flex p-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] hover:bg-[var(--secondary)] cursor-pointer"
           >
             <FolderSearch size={14} />
           </button>
@@ -307,7 +307,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       )}
 
       {/* Bookshelf Content */}
-      <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="flex-1 overflow-y-auto px-4 md:px-7 py-4 md:py-6">
         {filtered.length === 0 ? (
           <div className="h-64 flex flex-col items-center justify-center text-[var(--muted)] space-y-3">
             <BookOpen size={36} className="opacity-35" />

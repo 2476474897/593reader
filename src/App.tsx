@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Filesystem } from '@capacitor/filesystem';
 import {
   AnnotationItem,
   AppSettings,
@@ -35,7 +37,14 @@ export function App() {
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'general' | 'sync' | 'ai' | 'mcp' | 'opds' | null>(null);
   const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const handledUrlsRef = useRef<Set<string>>(new Set());
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3800);
+  };
 
   // Load persisted local-first library state + custom fonts
   useEffect(() => {
@@ -149,7 +158,65 @@ export function App() {
       });
     }
     setState((prev) => ({ ...prev, books: [...newBooks, ...prev.books] }));
+    if (newBooks.length > 0) {
+      setNav({ type: 'library', filter: 'all' });
+      showToast(
+        newBooks.length === 1
+          ? `已导入：《${newBooks[0].title}》`
+          : `已成功导入 ${newBooks.length} 本书籍`
+      );
+    }
   };
+
+  // Handle iOS "Open In..." (WeChat, Files, Safari, AirDrop)
+  const handleIncomingFileUrl = async (rawUrl?: string) => {
+    if (!rawUrl || handledUrlsRef.current.has(rawUrl)) return;
+    if (!rawUrl.startsWith('file://') && !rawUrl.startsWith('/')) return;
+    handledUrlsRef.current.add(rawUrl);
+    try {
+      const cleanUrl = rawUrl.split('?')[0];
+      const rawName = decodeURIComponent(cleanUrl.split('/').pop() || 'ImportedBook.epub');
+      const parts = rawName.split('.');
+      const ext = (parts.length > 1 ? parts.pop()! : 'epub').toLowerCase();
+      const fileName = parts.join('.') || rawName;
+
+      const fileRes = await Filesystem.readFile({ path: rawUrl });
+      let bytes: Uint8Array;
+      if (typeof fileRes.data === 'string') {
+        const binStr = atob(fileRes.data);
+        bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      } else {
+        bytes = new Uint8Array(await fileRes.data.arrayBuffer());
+      }
+
+      const id = `book_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await saveBookBinaryIdb(id, bytes);
+      await ingestImportedFiles([{ id, fileName, ext, fileSize: bytes.length, data: bytes }]);
+    } catch (err: any) {
+      showToast(`导入失败: ${err?.message || '无法读取文件'}`);
+    }
+  };
+
+  useEffect(() => {
+    if (window.reedenAPI) return; // Desktop Electron doesn't use Capacitor App listener
+    let removeListener: (() => void) | undefined;
+    (async () => {
+      try {
+        const launch = await CapApp.getLaunchUrl();
+        if (launch?.url) await handleIncomingFileUrl(launch.url);
+        const listener = await CapApp.addListener('appUrlOpen', (ev) => {
+          if (ev?.url) handleIncomingFileUrl(ev.url);
+        });
+        removeListener = () => listener.remove();
+      } catch {
+        // Running in plain web browser without Capacitor native bridge
+      }
+    })();
+    return () => {
+      removeListener?.();
+    };
+  }, []);
 
   const handleImportBooks = async () => {
     if (window.reedenAPI) {
@@ -315,10 +382,18 @@ export function App() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".epub,.pdf,.txt,.mobi,.azw,.azw3,.md,.docx,.html,.htm,.rtf,.cbz,.cbr"
         onChange={handleMobileFilesSelected}
         className="hidden"
       />
+
+      {toastMsg && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-[#201C18] text-[#FAF7F0] text-xs font-medium shadow-xl"
+          style={{ top: 'max(1rem, env(safe-area-inset-top))' }}
+        >
+          {toastMsg}
+        </div>
+      )}
 
       <main
         className="flex-1 h-full overflow-hidden pb-16 md:pb-0"

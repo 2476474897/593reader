@@ -42,6 +42,7 @@ jobs:
         run: |
           npx cap add ios
           npx cap sync ios
+          node scripts/patch-ios-plist.mjs
           if [ -f "ios/App/Podfile" ] && [ ! -d "ios/App/App.xcworkspace" ]; then
             (cd ios/App && pod install)
           fi

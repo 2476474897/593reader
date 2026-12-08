@@ -104,24 +104,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const tabs = [
+    { id: 'general', label: lang === 'zh' ? '通用与字体' : 'General', icon: Sliders },
+    { id: 'sync', label: lang === 'zh' ? '多端云同步' : 'Sync', icon: Cloud },
+    { id: 'ai', label: lang === 'zh' ? 'AI 阅读助手' : 'AI', icon: Sparkles },
+    { id: 'mcp', label: lang === 'zh' ? 'MCP 服务' : 'MCP', icon: Server },
+    { id: 'opds', label: lang === 'zh' ? 'OPDS 书库' : 'OPDS', icon: Globe },
+  ] as const;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6">
-      <div className="w-full max-w-3xl h-[82vh] rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-2xl flex overflow-hidden">
-        {/* Left Settings Nav */}
-        <div className="w-52 border-r border-[var(--border)] bg-[var(--sidebar)] p-4 flex flex-col justify-between">
+    <div className="fixed inset-0 z-50 bg-[var(--surface)] md:bg-black/50 md:backdrop-blur-xs flex items-center justify-center md:p-6">
+      <div className="w-full h-full md:max-w-3xl md:h-[82vh] md:rounded-2xl bg-[var(--surface)] md:border border-[var(--border)] md:shadow-2xl flex flex-col md:flex-row overflow-hidden">
+        {/* Mobile Top Header + Horizontal Tabs */}
+        <div
+          className="md:hidden border-b border-[var(--border)] bg-[var(--sidebar)] shrink-0"
+          style={{ paddingTop: 'env(safe-area-inset-top)' }}
+        >
+          <div className="px-4 py-3 flex items-center justify-between">
+            <div className="font-editorial text-lg font-semibold">
+              {lang === 'zh' ? '设置中心' : 'Settings'}
+            </div>
+            <button onClick={onClose} className="p-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">
+              <X size={18} />
+            </button>
+          </div>
+          <div className="px-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto">
+            {tabs.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
+                    tab === item.id
+                      ? 'bg-[var(--active-pill)] text-[var(--active-pill-fg)]'
+                      : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--fg)]/80'
+                  }`}
+                >
+                  <Icon size={13} />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Desktop Left Settings Nav */}
+        <div className="hidden md:flex w-52 border-r border-[var(--border)] bg-[var(--sidebar)] p-4 flex-col justify-between shrink-0">
           <div className="space-y-1">
             <div className="px-2.5 pb-2 text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
               {lang === 'zh' ? '设置中心' : 'Settings'}
             </div>
-            {(
-              [
-                { id: 'general', label: lang === 'zh' ? '通用与字体' : 'General & Fonts', icon: Sliders },
-                { id: 'sync', label: lang === 'zh' ? '多端云同步' : 'Cloud Sync (Pro)', icon: Cloud },
-                { id: 'ai', label: lang === 'zh' ? 'AI 阅读助手' : 'AI Assistant (Pro)', icon: Sparkles },
-                { id: 'mcp', label: lang === 'zh' ? 'MCP 服务' : 'MCP Server (Pro)', icon: Server },
-                { id: 'opds', label: lang === 'zh' ? 'OPDS 书库' : 'OPDS Library (Pro)', icon: Globe },
-              ] as const
-            ).map((item) => {
+            {tabs.map((item) => {
               const Icon = item.icon;
               return (
                 <button
@@ -152,17 +186,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Right Content */}
         <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border)] flex items-center justify-between">
+          <div className="hidden md:flex px-6 py-4 border-b border-[var(--border)] items-center justify-between">
             <h2 className="font-editorial text-lg font-semibold capitalize">{tab}</h2>
             <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">
               <X size={16} />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
+          <div
+            className="flex-1 overflow-y-auto p-4 md:p-6 space-y-5 text-sm md:text-xs"
+            style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+          >
             {tab === 'general' && (
               <>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[var(--muted)] mb-1">{lang === 'zh' ? '界面语言' : 'Language'}</label>
                     <select
@@ -277,7 +314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) => onUpdateAppSettings({ sync: { ...appSettings.sync, url: e.target.value } })}
                       className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                     />
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <input
                         placeholder="Username"
                         value={appSettings.sync.username}
@@ -375,7 +412,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? '配置第三方 OpenAI 兼容或原生 Claude API 密钥，即可在阅读器中使用 AI 问答、章节无剧透总结、人物图谱、划词翻译与双语对照。'
                     : 'Bring your own OpenAI-compatible or native Claude API key for in-reader Q&A, spoiler-free summaries, character graphs, and translation.'}
                 </p>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[var(--muted)] mb-1">Protocol</label>
                     <select
