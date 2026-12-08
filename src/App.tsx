@@ -18,7 +18,7 @@ import { NavDestination, Sidebar } from './components/Sidebar';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { HomeView } from './components/HomeView';
 import { BookshelfView } from './components/BookshelfView';
-import { NotesView } from './components/NotesView';
+import { OnlineLibraryView } from './components/OnlineLibraryView';
 import { StatisticsView } from './components/StatisticsView';
 import { SettingsModal } from './components/SettingsModal';
 import { ReaderView } from './components/reader/ReaderView';
@@ -252,13 +252,28 @@ export function App() {
     await ingestImportedFiles(files);
   };
 
-  const handleDownloadOpdsBook = async (url: string, title: string) => {
-    if (!window.reedenAPI) return;
-    const res = await window.reedenAPI.opdsDownloadBook(url, title, 'epub');
-    if (res.ok && res.book) {
-      await ingestImportedFiles([res.book]);
-      setSettingsTab(null);
-      setNav({ type: 'library', filter: 'all' });
+  const handleDownloadOpdsBook = async (url: string, title: string, ext = 'epub'): Promise<boolean> => {
+    try {
+      if (window.reedenAPI) {
+        const res = await window.reedenAPI.opdsDownloadBook(url, title, ext);
+        if (res.ok && res.book) {
+          await ingestImportedFiles([res.book]);
+          return true;
+        }
+        showToast(res.error || '下载失败');
+        return false;
+      }
+      // Mobile / iOS / Android direct fetch into IndexedDB
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      const id = `book_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await saveBookBinaryIdb(id, buf);
+      await ingestImportedFiles([{ id, fileName: title || 'Online Book', ext, fileSize: buf.length, data: buf }]);
+      return true;
+    } catch (err: any) {
+      showToast(`下载失败: ${err?.message || '网络错误'}`);
+      return false;
     }
   };
 
@@ -415,17 +430,11 @@ export function App() {
           <StatisticsView books={state.books} sessions={state.readingSessions} lang={lang} />
         )}
 
-        {nav.type === 'notes' && (
-          <NotesView
-            annotations={state.annotations}
-            vocabulary={state.vocabulary}
+        {nav.type === 'online' && (
+          <OnlineLibraryView
             lang={lang}
-            onDeleteAnnotation={(id) =>
-              setState((prev) => ({ ...prev, annotations: prev.annotations.filter((a) => a.id !== id) }))
-            }
-            onDeleteVocab={(id) =>
-              setState((prev) => ({ ...prev, vocabulary: prev.vocabulary.filter((v) => v.id !== id) }))
-            }
+            onDownloadBook={handleDownloadOpdsBook}
+            onOpenOpdsSettings={() => setSettingsTab('opds')}
           />
         )}
 
@@ -499,13 +508,31 @@ export function App() {
           onMergeSyncedState={(remote) => {
             setState((prev) => ({
               ...prev,
+              ...remote,
               books: remote.books || prev.books,
+              tags: remote.tags || prev.tags,
+              categories: remote.categories || prev.categories,
               annotations: remote.annotations || prev.annotations,
               bookmarks: remote.bookmarks || prev.bookmarks,
+              replaceRules: remote.replaceRules || prev.replaceRules,
+              highlightRules: remote.highlightRules || prev.highlightRules,
               readingSessions: remote.readingSessions || prev.readingSessions,
+              readerSettings: { ...prev.readerSettings, ...(remote.readerSettings || {}) },
+              appSettings: {
+                ...prev.appSettings,
+                ...(remote.appSettings || {}),
+                ai: { ...prev.appSettings.ai, ...(remote.appSettings?.ai || {}) },
+                sync: { ...prev.appSettings.sync, ...(remote.appSettings?.sync || {}) },
+              },
             }));
           }}
-          onDownloadOpdsBook={handleDownloadOpdsBook}
+          onDownloadOpdsBook={async (url, title) => {
+            const ok = await handleDownloadOpdsBook(url, title, 'epub');
+            if (ok) {
+              setSettingsTab(null);
+              setNav({ type: 'library', filter: 'all' });
+            }
+          }}
           onClose={() => setSettingsTab(null)}
         />
       )}

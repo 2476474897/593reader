@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Library, StickyNote, BarChart3, Settings } from 'lucide-react';
+import { Home, Library, Globe, BarChart3, Settings } from 'lucide-react';
 import { Language } from '../types';
 import { t } from '../utils/i18n';
 import { NavDestination } from './Sidebar';
@@ -28,7 +28,13 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
       active: isShelf,
       onClick: () => onSelectNav({ type: 'library', filter: 'all' }),
     },
-    { id: 'notes', label: t('notes', lang), icon: StickyNote, active: nav.type === 'notes', onClick: () => onSelectNav({ type: 'notes' }) },
+    {
+      id: 'online',
+      label: lang === 'zh' ? '在线书库' : 'Online',
+      icon: Globe,
+      active: nav.type === 'online',
+      onClick: () => onSelectNav({ type: 'online' }),
+    },
     {
       id: 'stats',
       label: t('statistics', lang),

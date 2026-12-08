@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { X, Cloud, Sparkles, Server, Globe, Sliders, Check, Download, RefreshCw, Type } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X, Cloud, Sparkles, Server, Globe, Sliders, Check, Download, RefreshCw, Type, Archive, Upload } from 'lucide-react';
 import { AppSettings, CustomFont, LibraryState } from '../types';
+import { exportFullBackupZip, importFullBackupZip } from '../utils/backupZip';
 
 interface SettingsModalProps {
   initialTab?: 'general' | 'sync' | 'ai' | 'mcp' | 'opds';
@@ -41,6 +42,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [opdsEntries, setOpdsEntries] = useState<OpdsEntry[]>([]);
   const [opdsLoading, setOpdsLoading] = useState(false);
   const [opdsError, setOpdsError] = useState('');
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   const lang = appSettings.language;
 
@@ -309,6 +311,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === 'sync' && (
               <div className="space-y-4">
+                {/* Full ZIP Backup Export & Import (All 4 Platforms) */}
+                <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--brand)]/35 space-y-3">
+                  <div className="flex items-center gap-2 font-semibold text-sm">
+                    <Archive size={16} className="text-[var(--brand)]" />
+                    {lang === 'zh' ? '完整备份包导入 / 导出（.zip）' : 'Full Backup Package (.zip)'}
+                  </div>
+                  <p className="text-xs text-[var(--muted)] leading-relaxed">
+                    {lang === 'zh'
+                      ? '将全部小说文件、阅读进度、书架分类标签、排版主题、AI 配置与统计数据打包成一个 .zip 文件；在任意设备（Mac / Windows / iPhone / 安卓）导入即可一键自动还原。'
+                      : 'Exports all book files, reading progress, tags, themes, AI config & stats into a single .zip file for 1-click restore on any device.'}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      disabled={syncBusy}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        const res = await exportFullBackupZip(fullState);
+                        setSyncMsg(res.message);
+                        setSyncBusy(false);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-[var(--active-pill)] text-[var(--active-pill-fg)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download size={13} />
+                      {lang === 'zh' ? '导出完整备份 (.zip)' : 'Export Backup (.zip)'}
+                    </button>
+                    <button
+                      disabled={syncBusy}
+                      onClick={() => backupInputRef.current?.click()}
+                      className="px-4 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={13} />
+                      {lang === 'zh' ? '导入备份恢复 (.zip)' : 'Import Backup (.zip)'}
+                    </button>
+                    <input
+                      ref={backupInputRef}
+                      type="file"
+                      accept=".zip,application/zip"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setSyncBusy(true);
+                        const buf = new Uint8Array(await file.arrayBuffer());
+                        const res = await importFullBackupZip(buf);
+                        setSyncMsg(res.message);
+                        if (res.ok && res.state) {
+                          onMergeSyncedState(res.state);
+                        }
+                        e.target.value = '';
+                        setSyncBusy(false);
+                      }}
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-[var(--muted)] mb-1">Sync Provider</label>
                   <select

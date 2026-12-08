@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Home,
   BarChart3,
-  StickyNote,
+  Globe,
   Library,
   BookMarked,
   BookOpen,
@@ -27,7 +27,7 @@ import { ReedenLogo } from './ReedenLogo';
 export type NavDestination =
   | { type: 'home' }
   | { type: 'statistics' }
-  | { type: 'notes' }
+  | { type: 'online' }
   | { type: 'library'; filter: 'all' | 'shelved' | 'unread' | 'reading' | 'to_read' | 'finished' | 'private' }
   | { type: 'tag'; tag: string }
   | { type: 'category'; category: string };
@@ -117,10 +117,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {t('statistics', lang)}
             </span>
           </button>
-          <button onClick={() => onSelectNav({ type: 'notes' })} className={itemClass(isNavActive({ type: 'notes' }))}>
+          <button onClick={() => onSelectNav({ type: 'online' })} className={itemClass(isNavActive({ type: 'online' }))}>
             <span className="flex items-center gap-2.5">
-              <StickyNote size={15} />
-              {t('notes', lang)}
+              <Globe size={15} />
+              {lang === 'zh' ? '在线书库' : 'Online'}
             </span>
           </button>
         </div>

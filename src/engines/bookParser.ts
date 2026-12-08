@@ -222,6 +222,56 @@ export async function parseEpubBuffer(data: Uint8Array, fallbackTitle: string): 
       }
     }
 
+    // Build real TOC title map from EPUB 3 nav.xhtml and EPUB 2 toc.ncx
+    const tocTitleMap = new Map<string, string>();
+    const registerTocTitle = (baseDir: string, href: string, label: string) => {
+      const cleanLabel = label.replace(/\s+/g, ' ').trim();
+      if (!cleanLabel || !href) return;
+      const full = resolveRelativePath(baseDir, href);
+      const key = full.toLowerCase();
+      if (!tocTitleMap.has(key)) tocTitleMap.set(key, cleanLabel);
+      try {
+        const decodedKey = decodeURIComponent(full).toLowerCase();
+        if (!tocTitleMap.has(decodedKey)) tocTitleMap.set(decodedKey, cleanLabel);
+      } catch {
+        // ignore
+      }
+    };
+
+    // Parse EPUB 2 toc.ncx
+    const ncxItem = Array.from(manifest.values()).find(
+      (m) => m.mediaType === 'application/x-dtbncx+xml' || m.href.toLowerCase().endsWith('.ncx')
+    );
+    if (ncxItem) {
+      const ncxFull = resolveRelativePath(opfDir, ncxItem.href);
+      const ncxFile = findZipFile(zip, ncxFull);
+      if (ncxFile) {
+        const ncxDir = ncxFull.includes('/') ? ncxFull.slice(0, ncxFull.lastIndexOf('/')) : '';
+        const ncxXml = parser.parseFromString(await ncxFile.async('text'), 'application/xml');
+        for (const np of getByLocalName(ncxXml, 'navPoint')) {
+          const textEl = Array.from(np.getElementsByTagName('*')).find((e) => e.localName?.toLowerCase() === 'text');
+          const contentEl = Array.from(np.getElementsByTagName('*')).find((e) => e.localName?.toLowerCase() === 'content');
+          const src = contentEl?.getAttribute('src') || '';
+          const label = textEl?.textContent || '';
+          registerTocTitle(ncxDir, src, label);
+        }
+      }
+    }
+
+    // Parse EPUB 3 nav.xhtml
+    const navItem = Array.from(manifest.values()).find((m) => m.properties?.includes('nav'));
+    if (navItem) {
+      const navFull = resolveRelativePath(opfDir, navItem.href);
+      const navFile = findZipFile(zip, navFull);
+      if (navFile) {
+        const navDir = navFull.includes('/') ? navFull.slice(0, navFull.lastIndexOf('/')) : '';
+        const navDoc = parser.parseFromString(await navFile.async('text'), 'text/html');
+        navDoc.querySelectorAll('nav a[href]').forEach((a) => {
+          registerTocTitle(navDir, a.getAttribute('href') || '', a.textContent || '');
+        });
+      }
+    }
+
     // Extract spine order
     for (const ref of getByLocalName(opfXml, 'itemref')) {
       const idref = ref.getAttribute('idref');
@@ -230,6 +280,9 @@ export async function parseEpubBuffer(data: Uint8Array, fallbackTitle: string): 
         chapterPaths.push(resolveRelativePath(opfDir, m.href));
       }
     }
+
+    // Store tocTitleMap on closure
+    (parseEpubBuffer as any)._lastTocMap = tocTitleMap;
 
     // Load CSS stylesheets from manifest
     for (const m of manifest.values()) {
@@ -301,8 +354,19 @@ export async function parseEpubBuffer(data: Uint8Array, fallbackTitle: string): 
       }
     });
 
-    const headingEl = doc.querySelector('h1, h2, h3, title');
-    const chTitle = headingEl?.textContent?.trim() || `Chapter ${i + 1}`;
+    const tocMap: Map<string, string> = (parseEpubBuffer as any)._lastTocMap || new Map();
+    const tocTitle = tocMap.get(fullPath.toLowerCase());
+    const bodyHeading = doc.body?.querySelector('h1, h2, h3, h4')?.textContent?.replace(/\s+/g, ' ').trim();
+    const firstPara = doc.body?.querySelector('p, div')?.textContent?.replace(/\s+/g, ' ').trim();
+    const cleanFirstPara = firstPara && firstPara.length >= 2 && firstPara.length <= 50 ? firstPara : '';
+    const headTitle = doc.querySelector('title')?.textContent?.replace(/\s+/g, ' ').trim();
+    const isGenericTitle = (s?: string) => !s || /^chapter\s*\d+(\s*-\s*\d+)?$/i.test(s) || /^index$/i.test(s);
+    const chTitle =
+      tocTitle ||
+      (!isGenericTitle(bodyHeading) ? bodyHeading : '') ||
+      cleanFirstPara ||
+      (!isGenericTitle(headTitle) ? headTitle : '') ||
+      `第 ${i + 1} 章`;
     const bodyHtml = doc.body?.innerHTML || rawHtml;
     const plain = stripHtml(bodyHtml);
     totalWords += plain.length;
