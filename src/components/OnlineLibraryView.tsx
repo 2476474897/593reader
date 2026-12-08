@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Download, Globe, Loader2, BookOpen, Check } from 'lucide-react';
+import { Search, Download, Globe, Loader2, BookOpen, Check, Link2, ExternalLink } from 'lucide-react';
 import { Language } from '../types';
 
 interface GutendexBook {
@@ -22,12 +22,22 @@ export const OnlineLibraryView: React.FC<OnlineLibraryViewProps> = ({
   onDownloadBook,
   onOpenOpdsSettings,
 }) => {
+  const [subTab, setSubTab] = useState<'gutenberg' | 'webcollect'>('gutenberg');
   const [query, setQuery] = useState('');
   const [books, setBooks] = useState<GutendexBook[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [downloadedIds, setDownloadedIds] = useState<Set<number>>(new Set());
+
+  // Web Collect / Custom Search URL & Direct Link Import
+  const [customSearchTemplate, setCustomSearchTemplate] = useState(
+    () => localStorage.getItem('reeden_custom_search_url') || 'https://standardebooks.org/ebooks?query={q}'
+  );
+  const [customQuery, setCustomQuery] = useState('');
+  const [directUrl, setDirectUrl] = useState('');
+  const [directTitle, setDirectTitle] = useState('');
+  const [directBusy, setDirectBusy] = useState(false);
 
   const searchBooks = async (q: string) => {
     setLoading(true);
@@ -90,14 +100,129 @@ export const OnlineLibraryView: React.FC<OnlineLibraryViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={onOpenOpdsSettings}
-          className="px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--surface)] border border-[var(--border)] hover:bg-[var(--secondary)] inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Globe size={13} />
-          {lang === 'zh' ? '自定义 OPDS 书源' : 'Custom OPDS'}
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-full bg-[var(--surface)] border border-[var(--border)] p-0.5 text-xs">
+            <button
+              onClick={() => setSubTab('gutenberg')}
+              className={`px-3 py-1 rounded-full cursor-pointer ${
+                subTab === 'gutenberg' ? 'bg-[var(--active-pill)] text-[var(--active-pill-fg)] font-semibold' : 'text-[var(--muted)]'
+              }`}
+            >
+              {lang === 'zh' ? '开放书库搜索' : 'Open Library'}
+            </button>
+            <button
+              onClick={() => setSubTab('webcollect')}
+              className={`px-3 py-1 rounded-full cursor-pointer ${
+                subTab === 'webcollect' ? 'bg-[var(--active-pill)] text-[var(--active-pill-fg)] font-semibold' : 'text-[var(--muted)]'
+              }`}
+            >
+              {lang === 'zh' ? '网页收集 / 直链' : 'Web Collect'}
+            </button>
+          </div>
+          <button
+            onClick={onOpenOpdsSettings}
+            className="px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--surface)] border border-[var(--border)] hover:bg-[var(--secondary)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Globe size={13} />
+            OPDS
+          </button>
+        </div>
       </header>
+
+      {subTab === 'webcollect' ? (
+        <div className="flex-1 overflow-y-auto px-4 md:px-7 py-5 space-y-5 max-w-2xl">
+          <div className="p-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-3">
+            <div className="font-semibold text-sm flex items-center gap-2">
+              <ExternalLink size={15} className="text-[var(--brand)]" />
+              {lang === 'zh' ? '自定义在线书库搜索跳转' : 'Custom Web Search Shortcut'}
+            </div>
+            <p className="text-xs text-[var(--muted)]">
+              {lang === 'zh'
+                ? '配置你自己的合法书库/Calibre Web 搜索模板（用 {q} 表示搜索词），输入书名一键跳转浏览，下载后通过「用其他应用打开」直接导入 Reeden。'
+                : 'Configure your own library / Calibre Web search URL template using {q} for the query.'}
+            </p>
+            <input
+              value={customSearchTemplate}
+              onChange={(e) => {
+                setCustomSearchTemplate(e.target.value);
+                localStorage.setItem('reeden_custom_search_url', e.target.value);
+              }}
+              placeholder="https://standardebooks.org/ebooks?query={q}"
+              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg)] border border-[var(--border)] outline-none"
+            />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!customQuery.trim()) return;
+                const url = customSearchTemplate.includes('{q}')
+                  ? customSearchTemplate.replace('{q}', encodeURIComponent(customQuery.trim()))
+                  : `${customSearchTemplate}${encodeURIComponent(customQuery.trim())}`;
+                window.open(url, '_blank');
+              }}
+              className="flex gap-2"
+            >
+              <input
+                value={customQuery}
+                onChange={(e) => setCustomQuery(e.target.value)}
+                placeholder={lang === 'zh' ? '输入书名或作者...' : 'Enter book title or author...'}
+                className="flex-1 px-3 py-2 text-xs rounded-xl bg-[var(--bg)] border border-[var(--border)] outline-none"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--active-pill)] text-[var(--active-pill-fg)] cursor-pointer shrink-0"
+              >
+                {lang === 'zh' ? '打开搜索' : 'Open Search'}
+              </button>
+            </form>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-3">
+            <div className="font-semibold text-sm flex items-center gap-2">
+              <Link2 size={15} className="text-[var(--brand)]" />
+              {lang === 'zh' ? '电子书直链一键下载到书架' : 'Direct E-Book URL Download'}
+            </div>
+            <p className="text-xs text-[var(--muted)]">
+              {lang === 'zh'
+                ? '粘贴任意 .epub / .pdf / .txt / .mobi / .cbz 直链地址，直接下载并加入 Reeden 书架。'
+                : 'Paste any direct .epub, .pdf, .txt, .mobi, or .cbz link to download straight into Reeden.'}
+            </p>
+            <input
+              value={directUrl}
+              onChange={(e) => setDirectUrl(e.target.value)}
+              placeholder="https://example.com/book.epub"
+              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg)] border border-[var(--border)] outline-none"
+            />
+            <div className="flex gap-2">
+              <input
+                value={directTitle}
+                onChange={(e) => setDirectTitle(e.target.value)}
+                placeholder={lang === 'zh' ? '书名（可选）' : 'Book title (optional)'}
+                className="flex-1 px-3 py-2 text-xs rounded-xl bg-[var(--bg)] border border-[var(--border)] outline-none"
+              />
+              <button
+                disabled={directBusy || !directUrl.trim()}
+                onClick={async () => {
+                  setDirectBusy(true);
+                  const clean = directUrl.trim();
+                  const guessExt = clean.split('?')[0].split('.').pop()?.toLowerCase();
+                  const validExts = ['epub', 'pdf', 'txt', 'mobi', 'azw', 'azw3', 'md', 'docx', 'html', 'rtf', 'cbz', 'cbr'];
+                  const ext = guessExt && validExts.includes(guessExt) ? guessExt : 'epub';
+                  const ok = await onDownloadBook(clean, directTitle.trim() || 'Downloaded Book', ext);
+                  setDirectBusy(false);
+                  if (ok) {
+                    setDirectUrl('');
+                    setDirectTitle('');
+                  }
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--brand)] text-white cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {directBusy ? (lang === 'zh' ? '下载中...' : 'Downloading...') : lang === 'zh' ? '下载到书架' : 'Download'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* Search Bar */}
       <div className="px-4 md:px-7 py-3 border-b border-[var(--border)]/60 bg-[var(--surface)]/60 shrink-0">
@@ -204,6 +329,8 @@ export const OnlineLibraryView: React.FC<OnlineLibraryViewProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };
