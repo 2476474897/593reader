@@ -248,6 +248,13 @@ const COMPOUND_SURNAMES = [
   '欧阳', '司马', '慕容', '上官', '诸葛', '皇甫', '令狐', '独孤', '南宫', '东方', '西门', '长孙', '宇文', '夏侯', '轩辕',
 ];
 
+// High-frequency Chinese transliteration syllables for foreign names (史蒂夫, 里德, 爱丽丝, 罗切斯特, 克莱恩, 奥黛丽, 伊丽莎白, 达西, 哈利·波特...)
+const TRANSLIT_CHARS = new Set(
+  '阿艾爱安奥巴芭贝本彼宾波博布查察达戴丹德迪蒂丁多朵尔法菲芬佛弗福盖格根古哈海汉赫亨霍基吉加杰金卡凯坎康克肯科库拉莱兰朗劳雷勒丽利莉利亚林琳灵伦罗洛玛马麦曼梅蒙米莫姆穆纳娜内尼妮诺欧帕佩皮普奇乔琼瑞萨塞桑森莎珊瑟沙史斯丝苏索塔泰特提托瓦万威维温文沃乌西希夏肖谢辛欣修休亚雅娅伊依约赞泽詹珍兹佐黛芙蕾露洁简爱达西波特赫敏罗恩艾伦阿尔托莉雅'.split(
+    ''
+  )
+);
+
 // Characters that almost NEVER appear in a real Chinese person's name (self-check rejection filter)
 const BAD_NAME_CHARS =
   /[不没很太最都也就才却又再还要会能想看听说笑哭叹怒怕担心头手眼嘴脸声话事物人们的了着过吗呢吧啊呀这那哪什么怎为因所虽但而且与和或被把将向往从在到给对比让叫使由自微轻重快慢多少高低长短好坏新旧真假空满冷热明暗早晚前后左右上下内外中间里边旁处时候日月年天地风雨水火村家门房屋床桌椅灯火光影色气味音息马立连急忽突渐终刚已正曾将欲敢肯愿须该应必须竟然居然果然既然虽然突然马上立刻连忙急忙不由不禁微微轻轻冷冷淡淡默默静静悄悄暗暗缓缓慢慢]/;
@@ -265,12 +272,33 @@ const HARD_STOP_WORDS = new Set([
   '下一刻', '片刻', '半晌', '良久', '随后', '接着', '然后', '于是', '不过', '但是', '虽然', '因为',
 ]);
 
+function isTransliteratedForeignName(name: string): boolean {
+  // Foreign names with middle dot like "简·爱", "哈利·波特", "克莱恩·莫雷蒂"
+  if (/^[\u4e00-\u9fff]{1,4}[·•][\u4e00-\u9fff]{1,4}$/.test(name)) {
+    const clean = name.replace(/[·•]/g, '');
+    return !BAD_NAME_CHARS.test(clean);
+  }
+  if (name.length < 2 || name.length > 6) return false;
+  if (BAD_NAME_CHARS.test(name)) return false;
+  let hits = 0;
+  for (const ch of name) {
+    if (TRANSLIT_CHARS.has(ch)) hits++;
+  }
+  // 2-char foreign names (里德, 达西, 艾伦, 简爱) require 100% transliteration chars; 3-6 char (史蒂夫, 罗切斯特, 伊丽莎白) require >= 75%
+  return name.length === 2 ? hits === 2 : hits / name.length >= 0.75;
+}
+
 function isValidChineseCharacterName(name: string): boolean {
-  if (!name || name.length < 2 || name.length > 4) return false;
+  if (!name || name.length < 2 || name.length > 7) return false;
   if (HARD_STOP_WORDS.has(name)) return false;
   if (/^[一二三四五六七八九十百千第章节回]/.test(name)) return false;
 
-  // Allow explicit title/kinship names like "李大爷", "王婆婆", "张道长", "老李头"
+  // 1. Transliterated foreign names (e.g. 史蒂夫, 里德, 罗切斯特, 简·爱, 克莱恩·莫雷蒂)
+  if (isTransliteratedForeignName(name)) return true;
+
+  if (name.length > 4) return false;
+
+  // 2. Allow explicit title/kinship names like "李大爷", "王婆婆", "张道长", "老李头"
   if (TITLE_ANCHOR_RE.test(name)) {
     const prefix = name.replace(TITLE_ANCHOR_RE, '');
     if (!prefix || prefix.length <= 2) return true;
@@ -279,10 +307,10 @@ function isValidChineseCharacterName(name: string): boolean {
     return true;
   }
 
-  // Reject any candidate containing common non-name verbs/adverbs/particles
+  // 3. Reject any candidate containing common non-name verbs/adverbs/particles
   if (BAD_NAME_CHARS.test(name)) return false;
 
-  // Must start with a recognized Chinese surname (2-char compound or 1-char surname)
+  // 4. Must start with a recognized Chinese surname (2-char compound or 1-char surname)
   const hasCompound = COMPOUND_SURNAMES.some((cs) => name.startsWith(cs));
   if (hasCompound && name.length >= 3) return true;
   if (SURNAMES.has(name[0]) && (name.length === 2 || name.length === 3)) return true;
@@ -356,14 +384,14 @@ function decideRoleType(s: CandidateStats): BookCharacterVoice['roleType'] {
   if (/丫头|姑娘|小姐|妹妹|萝莉/.test(s.name)) return 'loli';
   if (/小孩|男童|小娃|娃娃/.test(s.name)) return 'child';
 
-  // Weak Chinese given-name character prior as tie-breaker only
+  // Weak Chinese & transliterated foreign name prior as tie-breaker only
   const given = s.name.slice(1);
   let fScore = s.femaleScore;
   let mScore = s.maleScore;
-  if (/[莲英芳秀兰梅菊琴雪霜月婉瑶琳静婷娜薇妮嫣柔蓉菁雯倩桂翠花娟娥娇丽美萍]/.test(given)) {
+  if (/[莲英芳秀兰梅菊琴雪霜月婉瑶琳静婷娜薇妮嫣柔蓉菁雯倩桂翠花娟娥娇丽美萍莉莎娅黛芙蕾露丝]/.test(given)) {
     fScore += 3;
   }
-  if (/[强伟刚军勇猛虎龙涛江海山峰磊鹏辉豪杰建国维汉三江铁柱]/.test(given)) {
+  if (/[强伟刚军勇猛虎龙涛江海山峰磊鹏辉豪杰建国维汉三江铁柱夫德克尔特斯雷森]/.test(given)) {
     mScore += 2;
   }
 
@@ -428,13 +456,13 @@ export async function analyzeBookCharacters(
     return s;
   };
 
-  // Speech attribution pattern: matches 2-4 CJK chars followed by optional adverb + speech verb
+  // Speech attribution pattern: matches 2-7 CJK/dot chars (Chinese names & foreign transliterations like 史蒂夫/里德/简·爱/罗切斯特)
   const speechRe =
-    /([\u4e00-\u9fff]{2,4})(?:马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|低声|轻声|沉声|笑着|哭着)?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|说道：|问道：|道：|说：|问：)/g;
+    /([\u4e00-\u9fff·•]{2,7})(?:马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|低声|轻声|沉声|笑着|哭着)?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|说道：|问道：|道：|说：|问：)/g;
 
   // Subject action pattern for cross-verification (proves candidate is an actual acting person!)
   const actionRe =
-    /([\u4e00-\u9fff]{2,4})(?:点了点头|摇了摇头|皱了皱眉|叹了口气|站起身|转过身|抬起头|低下头|看了看|走过来|走进来|笑了笑|愣了一下|心里一惊|心中一动)/g;
+    /([\u4e00-\u9fff·•]{2,7})(?:点了点头|摇了摇头|皱了皱眉|叹了口气|站起身|转过身|抬起头|低下头|看了看|走过来|走进来|笑了笑|愣了一下|心里一惊|心中一动)/g;
 
   // English dialogue pattern
   const enRe = /\b((?:Mr\.|Mrs\.|Miss|Dr\.)?\s*[A-Z][a-z]{2,15})\s+(?:said|replied|asked|cried|whispered|answered|exclaimed|returned)\b/g;
@@ -503,13 +531,21 @@ export async function analyzeBookCharacters(
   });
 
   const allStats = Array.from(candidates.values());
-  const threeCharNames = allStats.filter((s) => s.name.length === 3 && s.speechHits + s.actionHits >= 2);
+  const fullNames = allStats.filter(
+    (s) => (s.name.length === 3 || s.name.includes('·') || s.name.includes('•')) && s.speechHits + s.actionHits >= 2
+  );
   const mergedDrop = new Set<string>();
 
   for (const shortSt of allStats) {
-    if (shortSt.name.length !== 2) continue;
-    // Check if shortSt.name is the given-name suffix of a confirmed 3-char full name (e.g. "追远" -> "李追远")
-    const fullMatch = threeCharNames.find((full) => full.name.endsWith(shortSt.name));
+    if (shortSt.name.includes('·') || shortSt.name.includes('•')) continue;
+    // Merge Chinese given-name suffix ("追远" -> "李追远") OR foreign first-name prefix ("克莱恩" -> "克莱恩·莫雷蒂")
+    const fullMatch = fullNames.find(
+      (full) =>
+        full.name !== shortSt.name &&
+        ((shortSt.name.length === 2 && full.name.length === 3 && full.name.endsWith(shortSt.name)) ||
+          ((full.name.includes('·') || full.name.includes('•')) &&
+            (full.name.startsWith(`${shortSt.name}·`) || full.name.startsWith(`${shortSt.name}•`))))
+    );
     if (fullMatch) {
       fullMatch.speechHits += shortSt.speechHits;
       fullMatch.actionHits += shortSt.actionHits;
