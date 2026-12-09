@@ -112,6 +112,7 @@ export const MeView: React.FC<MeViewProps> = ({
   // TTS preview & custom ONNX model states
   const [testingVoiceId, setTestingVoiceId] = useState<string | null>(null);
   const [ttsErrorMsg, setTtsErrorMsg] = useState('');
+  const [voiceScope, setVoiceScope] = useState<'current' | 'all'>('current');
   const [customModels, setCustomModels] = useState<Array<{ id: string; name: string }>>([]);
 
   // MCP Server states
@@ -1095,78 +1096,188 @@ export const MeView: React.FC<MeViewProps> = ({
               <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--brand)]/40 text-xs">{ttsErrorMsg}</div>
             )}
 
-            {/* 12 Character Voice Presets Preview */}
-            <div className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-sm">{zh ? '12 种角色真人音色库（点击右侧试听）' : '12 Character Voices'}</span>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ttsConfig.multiRoleEnabled}
-                    onChange={(e) => updateTts({ multiRoleEnabled: e.target.checked })}
-                  />
-                  <span>{zh ? '开启多角色分声朗读' : 'Multi-Role'}</span>
-                </label>
-              </div>
+            {/* Voice Library with Current Engine vs All Engines Toggle */}
+            {(() => {
+              const ENGINE_META: Record<
+                TtsEngineProvider,
+                { label: string; isConfigured: boolean; getVoiceCode: (vp: (typeof VOICE_PRESETS)[number]) => string }
+              > = {
+                offline_neural: {
+                  label: zh ? '内置神经网络' : 'Built-in Neural',
+                  isConfigured: true,
+                  getVoiceCode: (vp) => vp.neuralModelId,
+                },
+                azure: {
+                  label: zh ? '微软 Azure' : 'Azure',
+                  isConfigured: Boolean(ttsConfig.apiKey?.trim() && ttsConfig.region?.trim()),
+                  getVoiceCode: (vp) => vp.azureVoice,
+                },
+                volcengine: {
+                  label: zh ? '火山引擎' : 'Volcengine',
+                  isConfigured: Boolean(ttsConfig.apiKey?.trim() && ttsConfig.appId?.trim()),
+                  getVoiceCode: (vp) => vp.volcVoice,
+                },
+                aliyun: {
+                  label: zh ? '阿里云 NLS' : 'Aliyun NLS',
+                  isConfigured: Boolean(ttsConfig.apiKey?.trim() && ttsConfig.appId?.trim()),
+                  getVoiceCode: (vp) => vp.aliyunVoice,
+                },
+                aws_polly: {
+                  label: 'AWS Polly',
+                  isConfigured: Boolean(ttsConfig.apiKey?.trim() && ttsConfig.region?.trim()),
+                  getVoiceCode: (vp) => vp.pollyVoice,
+                },
+                openai_http: {
+                  label: 'OpenAI / HTTP',
+                  isConfigured: Boolean(ttsConfig.apiKey?.trim() && ttsConfig.endpoint?.trim()),
+                  getVoiceCode: (vp) => vp.openaiVoice,
+                },
+                system: {
+                  label: zh ? '系统语音' : 'System',
+                  isConfigured: true,
+                  getVoiceCode: () => 'zh-CN (系统普通话)',
+                },
+              };
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {VOICE_PRESETS.map((vp) => {
-                  const active = ttsConfig.defaultVoiceId === vp.id;
-                  const isBusy = testingVoiceId === vp.id;
-                  return (
-                    <div
-                      key={vp.id}
-                      onClick={() => updateTts({ defaultVoiceId: vp.id })}
-                      className={`p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
-                        active ? 'border-[var(--brand)] bg-[var(--brand)]/10' : 'border-[var(--border)] bg-[var(--bg)]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-xs truncate">{zh ? vp.label : vp.labelEn}</div>
-                        <div className="text-[10px] text-[var(--muted)] truncate mt-0.5">{vp.neuralModelId}</div>
-                      </div>
+              const currentMeta = ENGINE_META[effectiveTtsProvider];
+
+              // Build list of displayable voice cards based on scope ('current' vs 'all')
+              const providersToShow: TtsEngineProvider[] =
+                voiceScope === 'current'
+                  ? currentMeta.isConfigured
+                    ? [effectiveTtsProvider]
+                    : []
+                  : (Object.keys(ENGINE_META) as TtsEngineProvider[]).filter((p) => ENGINE_META[p].isConfigured);
+
+              const voiceCards = providersToShow.flatMap((providerKey) =>
+                VOICE_PRESETS.map((vp) => ({
+                  key: `${providerKey}::${vp.id}`,
+                  provider: providerKey,
+                  providerLabel: ENGINE_META[providerKey].label,
+                  voiceCode: ENGINE_META[providerKey].getVoiceCode(vp),
+                  vp,
+                }))
+              );
+
+              return (
+                <div className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex rounded-full bg-[var(--bg)] border border-[var(--border)] p-0.5 text-[11px]">
                       <button
                         type="button"
-                        disabled={isBusy}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          unlockAudioOnUserGesture();
-                          stopAllTtsPlayback();
-                          setTtsErrorMsg('');
-                          setTestingVoiceId(vp.id);
-                          try {
-                            await playTtsSegment(
-                              `你好，我是${vp.label.split('·')[0].trim()}，很高兴为你朗读这本小说。`,
-                              vp,
-                              { ...ttsConfig, provider: effectiveTtsProvider },
-                              1.0,
-                              window.speechSynthesis?.getVoices() || []
-                            );
-                          } catch (err: any) {
-                            setTtsErrorMsg(`试听失败：${err?.message || '语音合成异常'}`);
-                          } finally {
-                            setTestingVoiceId(null);
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--brand)] shrink-0 cursor-pointer inline-flex items-center gap-1"
+                        onClick={() => setVoiceScope('current')}
+                        className={`px-3 py-1 rounded-full cursor-pointer ${
+                          voiceScope === 'current'
+                            ? 'bg-[var(--active-pill)] text-[var(--active-pill-fg)] font-semibold'
+                            : 'text-[var(--muted)]'
+                        }`}
                       >
-                        {isBusy ? (
-                          <>
-                            <Loader2 size={12} className="animate-spin" />
-                            {zh ? '合成中' : '...'}
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 size={12} />
-                            {zh ? '试听' : 'Test'}
-                          </>
-                        )}
+                        {zh ? '当前引擎音色' : 'Current Engine'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVoiceScope('all')}
+                        className={`px-3 py-1 rounded-full cursor-pointer ${
+                          voiceScope === 'all'
+                            ? 'bg-[var(--active-pill)] text-[var(--active-pill-fg)] font-semibold'
+                            : 'text-[var(--muted)]'
+                        }`}
+                      >
+                        {zh ? '全部可用音色' : 'All Available'}
                       </button>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
+
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={ttsConfig.multiRoleEnabled}
+                        onChange={(e) => updateTts({ multiRoleEnabled: e.target.checked })}
+                      />
+                      <span>{zh ? '开启多角色分声朗读' : 'Multi-Role'}</span>
+                    </label>
+                  </div>
+
+                  {voiceCards.length === 0 ? (
+                    <div className="py-8 px-4 rounded-xl border border-dashed border-[var(--border)] text-center text-[var(--muted)] space-y-1">
+                      <div className="font-semibold text-[var(--fg)]">
+                        {zh ? `「${currentMeta.label}」尚未完成配置` : `${currentMeta.label} not configured`}
+                      </div>
+                      <div>
+                        {zh
+                          ? '请先在上方填写该朗读引擎的密钥与必填参数，配置完成后此处将自动显示该引擎专属音色库；或切换至「全部可用音色」查看已就绪的音色。'
+                          : 'Configure the API key and required fields above to display voices for this engine.'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {voiceCards.map((card) => {
+                        const active =
+                          ttsConfig.defaultVoiceId === card.vp.id && effectiveTtsProvider === card.provider;
+                        const isBusy = testingVoiceId === card.key;
+                        return (
+                          <div
+                            key={card.key}
+                            onClick={() => updateTts({ provider: card.provider, defaultVoiceId: card.vp.id })}
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
+                              active ? 'border-[var(--brand)] bg-[var(--brand)]/10' : 'border-[var(--border)] bg-[var(--bg)]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-xs truncate">
+                                {zh ? card.vp.label : card.vp.labelEn}
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--fg)]/80 font-medium">
+                                  {card.providerLabel}
+                                </span>
+                                <span className="text-[10px] text-[var(--muted)] truncate">{card.voiceCode}</span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                unlockAudioOnUserGesture();
+                                stopAllTtsPlayback();
+                                setTtsErrorMsg('');
+                                setTestingVoiceId(card.key);
+                                try {
+                                  await playTtsSegment(
+                                    `你好，我是${card.vp.label.split('·')[0].trim()}，很高兴为你朗读这本小说。`,
+                                    card.vp,
+                                    { ...ttsConfig, provider: card.provider },
+                                    1.0,
+                                    window.speechSynthesis?.getVoices() || []
+                                  );
+                                } catch (err: any) {
+                                  setTtsErrorMsg(`试听失败：${err?.message || '语音合成异常'}`);
+                                } finally {
+                                  setTestingVoiceId(null);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--brand)] shrink-0 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              {isBusy ? (
+                                <>
+                                  <Loader2 size={12} className="animate-spin" />
+                                  {zh ? '合成中' : '...'}
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 size={12} />
+                                  {zh ? '试听' : 'Test'}
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </>
       )}

@@ -1,6 +1,11 @@
 // @ts-ignore
-import { createPiperPhonemize } from '@diffusionstudio/piper-wasm';
+import createPiperPhonemizeImport from '@diffusionstudio/piper-wasm';
 import * as ort from 'onnxruntime-web/wasm';
+
+const createPiperPhonemize: any =
+  typeof createPiperPhonemizeImport === 'function'
+    ? createPiperPhonemizeImport
+    : (createPiperPhonemizeImport as any)?.default || (createPiperPhonemizeImport as any)?.createPiperPhonemize;
 
 export type BundledNeuralModelId =
   | 'zh_CN-chaowen-medium'
