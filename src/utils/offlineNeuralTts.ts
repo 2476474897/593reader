@@ -24,20 +24,14 @@ export interface NeuralModelMeta {
 export const BUNDLED_NEURAL_MODELS: NeuralModelMeta[] = [
   {
     id: 'zh_CN-chaowen-medium',
-    name: '朝文 · 普通话真人男声模型',
-    desc: '内置 60MB VITS 神经网络离线模型（覆盖青年男声、大叔、少年、老爷爷）',
+    name: '朝文 · 普通话真人男声模型（抗颤音稳定版）',
+    desc: '内置 60MB VITS 神经网络离线男声模型（覆盖男声旁白、青年男声、大叔、少年、老爷爷）',
     bundled: true,
   },
   {
     id: 'zh_CN-huayan-medium',
-    name: '华妍 · 普通话真人女声模型',
-    desc: '内置 60MB VITS 神经网络离线模型（覆盖旁白、温柔女主、御姐、妇女、老婆婆）',
-    bundled: true,
-  },
-  {
-    id: 'zh_CN-xiao_ya-medium',
-    name: '小雅 · 普通话甜美少女模型',
-    desc: '内置 60MB VITS 神经网络离线模型（覆盖甜美少女、萝莉、可爱小孩）',
+    name: '华妍 · 普通话真人女声与童声模型（高清清晰版）',
+    desc: '内置 60MB VITS 神经网络离线女声模型（覆盖女声旁白、温柔女主、御姐、妇女、老婆婆、甜美少女/萝莉、可爱小孩）',
     bundled: true,
   },
 ];
@@ -283,19 +277,43 @@ async function phonemizeEspeak(text: string, espeakVoice: string): Promise<numbe
   });
 }
 
-function resamplePitch(pcm: Float32Array, pitchRatio: number): Float32Array {
-  if (Math.abs(pitchRatio - 1.0) < 0.015) return pcm;
-  const outLen = Math.max(1, Math.floor(pcm.length / pitchRatio));
+/** High-quality 4-point Catmull-Rom cubic interpolation pitch resampler (eliminates linear aliasing & flutter) */
+function resamplePitchCubic(pcm: Float32Array, pitchRatio: number): Float32Array {
+  if (Math.abs(pitchRatio - 1.0) < 0.008) return pcm;
+  const n = pcm.length;
+  const outLen = Math.max(1, Math.floor(n / pitchRatio));
   const out = new Float32Array(outLen);
   for (let i = 0; i < outLen; i++) {
-    const srcPos = i * pitchRatio;
-    const idx = Math.floor(srcPos);
-    const frac = srcPos - idx;
-    const a = pcm[Math.min(pcm.length - 1, idx)];
-    const b = pcm[Math.min(pcm.length - 1, idx + 1)];
-    out[i] = a + (b - a) * frac;
+    const pos = i * pitchRatio;
+    const i1 = Math.floor(pos);
+    const t = pos - i1;
+    const p0 = pcm[Math.max(0, i1 - 1)];
+    const p1 = pcm[Math.min(n - 1, i1)];
+    const p2 = pcm[Math.min(n - 1, i1 + 1)];
+    const p3 = pcm[Math.min(n - 1, i1 + 2)];
+    const a0 = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
+    const a1 = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+    const a2 = -0.5 * p0 + 0.5 * p2;
+    const a3 = p1;
+    out[i] = ((a0 * t + a1) * t + a2) * t + a3;
   }
   return out;
+}
+
+/** Gentle peak normalization to -1dB for clean, consistent listening volume */
+function normalizePcm(pcm: Float32Array): Float32Array {
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const a = Math.abs(pcm[i]);
+    if (a > peak) peak = a;
+  }
+  if (peak > 0.01 && peak < 0.85) {
+    const gain = Math.min(2.2, 0.88 / peak);
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+    }
+  }
+  return pcm;
 }
 
 function pcmToWavBlob(pcm: Float32Array, sampleRate: number): Blob {
@@ -355,17 +373,21 @@ export async function synthesizeOfflineNeuralWav(params: {
   const baseLength: number = config.inference?.length_scale ?? 1.0;
   const baseNoiseW: number = config.inference?.noise_w ?? 0.8;
 
-  // Compensate VITS length_scale when pitchRatio resamples duration so speaking speed stays natural!
+  // Stabilized VITS inference parameters: low noise_scale & noise_w eliminate tremolo/vibrato completely!
+  const isPinyinModel = config.phoneme_type === 'pinyin';
   const effectiveSpeed = Math.max(0.55, Math.min(2.0, params.rateMultiplier));
   const lengthScale = (baseLength / effectiveSpeed) * params.pitchRatio;
-  const noiseScale = baseNoise * (params.expressiveness ?? 1.05);
+  const noiseScale = isPinyinModel
+    ? Math.min(0.32, baseNoise * (params.expressiveness ?? 0.62))
+    : Math.min(0.45, baseNoise * (params.expressiveness ?? 0.65));
+  const noiseW = isPinyinModel ? Math.min(0.24, baseNoiseW * 0.72) : Math.min(0.42, baseNoiseW * 0.55);
 
   const sentences = splitSentences(params.text);
   const pcmChunks: Float32Array[] = [];
 
   for (const sent of sentences) {
     const phonemeIds =
-      config.phoneme_type === 'pinyin' && config.phoneme_id_map
+      isPinyinModel && config.phoneme_id_map
         ? phonemizePinyin(sent, config.phoneme_id_map)
         : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
     if (!phonemeIds || phonemeIds.length === 0) continue;
@@ -374,7 +396,7 @@ export async function synthesizeOfflineNeuralWav(params: {
     const feeds: Record<string, ort.Tensor> = {
       input: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
       input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
-      scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, baseNoiseW]), [3]),
+      scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
     };
 
     if (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0) {
@@ -383,7 +405,7 @@ export async function synthesizeOfflineNeuralWav(params: {
 
     const out = await session.run(feeds);
     const rawPcm = out.output.data as Float32Array;
-    const shifted = resamplePitch(rawPcm, params.pitchRatio);
+    const shifted = resamplePitchCubic(rawPcm, params.pitchRatio);
     pcmChunks.push(shifted);
     // Small 120ms breath pause between sentences
     pcmChunks.push(new Float32Array(Math.floor(sampleRate * 0.12)));
@@ -396,7 +418,7 @@ export async function synthesizeOfflineNeuralWav(params: {
     merged.set(c, off);
     off += c.length;
   }
-  return pcmToWavBlob(merged, sampleRate);
+  return pcmToWavBlob(normalizePcm(merged), sampleRate);
 }
 
 // Singleton Audio element unlocked synchronously during iOS/Android user tap gesture

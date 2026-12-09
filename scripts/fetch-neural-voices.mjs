@@ -63,20 +63,6 @@ const ASSETS = [
       'https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/huayan/medium/zh_CN-huayan-medium.onnx',
     ],
   },
-  {
-    name: 'zh_CN-xiao_ya-medium.onnx.json',
-    urls: [
-      'https://hf-mirror.com/rhasspy/piper-voices/resolve/main/zh/zh_CN/xiao_ya/medium/zh_CN-xiao_ya-medium.onnx.json',
-      'https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/xiao_ya/medium/zh_CN-xiao_ya-medium.onnx.json',
-    ],
-  },
-  {
-    name: 'zh_CN-xiao_ya-medium.onnx',
-    urls: [
-      'https://hf-mirror.com/rhasspy/piper-voices/resolve/main/zh/zh_CN/xiao_ya/medium/zh_CN-xiao_ya-medium.onnx',
-      'https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/xiao_ya/medium/zh_CN-xiao_ya-medium.onnx',
-    ],
-  },
 ];
 
 async function downloadWithFallback(asset) {

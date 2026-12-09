@@ -944,7 +944,7 @@ export const MeView: React.FC<MeViewProps> = ({
                 className="w-full px-3 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)]"
               >
                 <option value="offline_neural">
-                  {zh ? '内置真人神经网络语音模型（朝文/华妍/小雅 · 免联网 · 推荐）' : 'Built-in Offline VITS Neural Models'}
+                  {zh ? '内置真人神经网络语音模型（朝文/华妍 · 免联网 · 推荐）' : 'Built-in Offline VITS Neural Models'}
                 </option>
                 <option value="azure">{zh ? '微软 Azure Speech 神经网络语音' : 'Microsoft Azure Speech'}</option>
                 <option value="volcengine">{zh ? '火山引擎（豆包大模型语音 TTS）' : 'Volcengine TTS'}</option>
@@ -958,8 +958,8 @@ export const MeView: React.FC<MeViewProps> = ({
                 <div className="space-y-2.5 pt-1">
                   <div className="text-[var(--muted)]">
                     {zh
-                      ? '安装包已直接内置以下 3 套开源 VITS 普通话真人神经网络语音模型（完全脱离手机系统机械音，无需联网即可多角色分声朗读）：'
-                      : '3 HD Mandarin VITS ONNX neural voice models are pre-bundled inside the app:'}
+                      ? '安装包已直接内置以下 2 套高清晰开源 VITS 普通话真人神经网络语音模型（完全脱离手机系统机械音，搭配三次样条无损变调驱动全角色声线）：'
+                      : '2 HD Mandarin VITS ONNX neural voice models are pre-bundled inside the app:'}
                   </div>
                   <div className="space-y-1.5">
                     {BUNDLED_NEURAL_MODELS.map((m) => (
@@ -1290,7 +1290,7 @@ export const MeView: React.FC<MeViewProps> = ({
             <div className="p-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-2.5">
               <h2 className="font-semibold text-sm text-[var(--brand)]">一、内置真人神经网络模型（默认免配置 · 离线可用）</h2>
               <p>
-                Reeden 安装包已直接内置 <strong>朝文（男声）</strong>、<strong>华妍（温柔女声）</strong>、<strong>小雅（甜美少女）</strong> 三套开源 Piper VITS 神经网络中文模型，完全不依赖系统自带机械语音。首次点击「试听」需要约 1–2 秒加载神经网络权重到内存，随后即可极速流畅合成全部 12 种男女老少角色声线。
+                Reeden 安装包已直接内置 <strong>朝文（纯正男声）</strong> 与 <strong>华妍（高清女声/少女/童声）</strong> 两套高清晰开源 Piper VITS 神经网络中文模型，完全不依赖系统自带机械语音，并通过三次样条变调与稳态声学参数驱动全部 12 种男女老少角色声线。首次点击「试听」需要约 1–2 秒加载神经网络权重到内存，随后即可极速流畅合成。
               </p>
               <p>
                 <strong>导入更多外部离线语音包</strong>：你可以前往 <code>https://hf-mirror.com/rhasspy/piper-voices/tree/main/zh/zh_CN</code> 下载任意其它 <code>.onnx</code> 模型及同名 <code>.onnx.json</code> 配置文件，在上一页点击「导入外部神经网络语音包」同时选中这两个文件即可导入。
