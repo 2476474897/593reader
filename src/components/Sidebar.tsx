@@ -336,12 +336,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="text-left min-w-0">
               <div className="text-[13px] font-semibold leading-tight flex items-center gap-1.5">
                 Reeden
-                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--brand)]/15 text-[var(--brand)]">
-                  <Sparkles size={8} />
-                  PRO
-                </span>
               </div>
-              <div className="text-[10px] text-[var(--muted)] truncate">{t('proUnlocked', lang)}</div>
+              <div className="text-[10px] text-[var(--muted)] truncate">
+                {lang === 'zh' ? '本地阅读器' : 'Local Reader'}
+              </div>
             </div>
           </div>
           <Settings size={14} className="text-[var(--muted)] shrink-0" />

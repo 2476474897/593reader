@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { execFileSync } from 'child_process';
 
 const OUT_DIR = path.resolve('public/piper-wasm');
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -18,8 +19,7 @@ for (const file of [
   }
 }
 
-// 2. Download piper_phonemize WASM + espeak-ng data + 3 HD Mandarin VITS ONNX models
-// Tries HuggingFace / jsDelivr first (fast on GitHub Actions), falls back to hf-mirror.com (fast in mainland China)
+// 2. Download piper_phonemize WASM + espeak-ng data + Huayan 22kHz neural female model
 const ASSETS = [
   {
     name: 'piper_phonemize.wasm',
@@ -33,20 +33,6 @@ const ASSETS = [
     urls: [
       'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data',
       'https://unpkg.com/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data',
-    ],
-  },
-  {
-    name: 'zh_CN-chaowen-medium.onnx.json',
-    urls: [
-      'https://hf-mirror.com/rhasspy/piper-voices/resolve/main/zh/zh_CN/chaowen/medium/zh_CN-chaowen-medium.onnx.json',
-      'https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/chaowen/medium/zh_CN-chaowen-medium.onnx.json',
-    ],
-  },
-  {
-    name: 'zh_CN-chaowen-medium.onnx',
-    urls: [
-      'https://hf-mirror.com/rhasspy/piper-voices/resolve/main/zh/zh_CN/chaowen/medium/zh_CN-chaowen-medium.onnx',
-      'https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/chaowen/medium/zh_CN-chaowen-medium.onnx',
     ],
   },
   {
@@ -92,4 +78,21 @@ async function downloadWithFallback(asset) {
 for (const asset of ASSETS) {
   await downloadWithFallback(asset);
 }
+
+// 3. Download & extract 187-speaker Mandarin VITS model (vits-zh-hf-fanchen-C.onnx)
+const fanchenDest = path.join(OUT_DIR, 'vits-zh-hf-fanchen-C.onnx');
+if (fs.existsSync(fanchenDest) && fs.statSync(fanchenDest).size > 50_000_000) {
+  console.log(`[voices] Cached: vits-zh-hf-fanchen-C.onnx (${(fs.statSync(fanchenDest).size / 1048576).toFixed(2)} MB)`);
+} else {
+  const archiveUrl = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-zh-hf-fanchen-C.tar.bz2';
+  const tmpArchive = path.join(OUT_DIR, '.tmp-fanchen-C.tar.bz2');
+  console.log(`[voices] Downloading vits-zh-hf-fanchen-C.tar.bz2 ...`);
+  const res = await fetch(archiveUrl, { redirect: 'follow' });
+  if (!res.ok) throw new Error(`Failed to download fanchen-C archive: HTTP ${res.status}`);
+  fs.writeFileSync(tmpArchive, Buffer.from(await res.arrayBuffer()));
+  execFileSync('tar', ['-xjf', tmpArchive, '-C', OUT_DIR, '--strip-components=1', 'vits-zh-hf-fanchen-C/vits-zh-hf-fanchen-C.onnx']);
+  fs.rmSync(tmpArchive, { force: true });
+  console.log(`[voices] Extracted vits-zh-hf-fanchen-C.onnx (${(fs.statSync(fanchenDest).size / 1048576).toFixed(2)} MB)`);
+}
+
 console.log('[voices] All offline Mandarin neural voice models ready!');

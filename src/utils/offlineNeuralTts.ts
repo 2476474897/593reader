@@ -9,10 +9,18 @@ const createPiperPhonemize: any =
     : (createPiperPhonemizeImport as any)?.default || (createPiperPhonemizeImport as any)?.createPiperPhonemize;
 
 export type BundledNeuralModelId =
-  | 'zh_CN-chaowen-medium'
+  | 'vits-zh-hf-fanchen-C'
   | 'zh_CN-huayan-medium'
-  | 'zh_CN-xiao_ya-medium'
+  | 'zh_CN-chaowen-medium'
   | string;
+
+export type VoiceDspProfile =
+  | 'none'
+  | 'deep_male'
+  | 'cool_mature'
+  | 'warm_lively'
+  | 'elder_male'
+  | 'elder_female';
 
 export interface NeuralModelMeta {
   id: string;
@@ -23,15 +31,15 @@ export interface NeuralModelMeta {
 
 export const BUNDLED_NEURAL_MODELS: NeuralModelMeta[] = [
   {
-    id: 'zh_CN-chaowen-medium',
-    name: '朝文 · 普通话真人男声模型（抗颤音稳定版）',
-    desc: '内置 60MB VITS 神经网络离线男声模型（覆盖男声旁白、青年男声、大叔、少年、老爷爷）',
+    id: 'vits-zh-hf-fanchen-C',
+    name: '凡尘 · 187人多音色中文神经网络模型（高清男女声库）',
+    desc: '内置 116MB 187位真实中文发音人 VITS 神经网络模型（覆盖清晰男声旁白、青年男、大叔、少年、御姐女、热心妇女、甜美少女、老爷爷/老婆婆基底）',
     bundled: true,
   },
   {
     id: 'zh_CN-huayan-medium',
-    name: '华妍 · 普通话真人女声与童声模型（高清清晰版）',
-    desc: '内置 60MB VITS 神经网络离线女声模型（覆盖女声旁白、温柔女主、御姐、妇女、老婆婆、甜美少女/萝莉、可爱小孩）',
+    name: '华妍 · 普通话真人女声与童声模型（22kHz 温润清晰版）',
+    desc: '内置 60MB VITS 神经网络离线女声模型（覆盖温润女声旁白与活泼童声）',
     bundled: true,
   },
 ];
@@ -137,23 +145,42 @@ async function fetchLocalAssetBuffer(fileName: string): Promise<ArrayBuffer> {
 }
 
 interface LoadedSession {
+  kind: 'fanchen' | 'piper';
   config: any;
   session: ort.InferenceSession;
 }
 
 const sessionCache = new Map<string, Promise<LoadedSession>>();
 
-async function getOrLoadNeuralSession(modelId: string): Promise<LoadedSession> {
+async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedSession> {
+  // Transparently migrate legacy chaowen references to crisp multi-speaker fanchen-C
+  const modelId = requestedModelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : requestedModelId;
+
   if (sessionCache.has(modelId)) {
     return sessionCache.get(modelId)!;
   }
-  const loader = (async () => {
+  const loader = (async (): Promise<LoadedSession> => {
     if (ort.env?.wasm) {
       ort.env.wasm.numThreads =
         typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated
           ? Math.min(4, navigator.hardwareConcurrency || 1)
           : 1;
       ort.env.wasm.wasmPaths = new URL('./piper-wasm/', window.location.href).toString();
+    }
+
+    if (modelId === 'vits-zh-hf-fanchen-C') {
+      const modelBuf = await fetchLocalAssetBuffer('vits-zh-hf-fanchen-C.onnx');
+      const session = await ort.InferenceSession.create(modelBuf, {
+        executionProviders: ['wasm'],
+      });
+      return {
+        kind: 'fanchen',
+        config: {
+          audio: { sample_rate: 16000 },
+          inference: { noise_scale: 0.52, length_scale: 1.0, noise_w: 0.65 },
+        },
+        session,
+      };
     }
 
     const custom = await getCustomOnnxModel(modelId);
@@ -175,7 +202,7 @@ async function getOrLoadNeuralSession(modelId: string): Promise<LoadedSession> {
     const session = await ort.InferenceSession.create(modelBuf, {
       executionProviders: ['wasm'],
     });
-    return { config, session };
+    return { kind: 'piper', config, session };
   })();
 
   sessionCache.set(modelId, loader);
@@ -196,7 +223,173 @@ const DIGIT_ZH: Record<string, string> = {
   '9': '九',
 };
 
-/** Exact Pinyin Initial + Final + Tone tokenizer for Piper `phoneme_type: "pinyin"` models (chaowen & xiao_ya) */
+/** Exact token table for vits-zh-hf-fanchen-C (50 Bopomofo + Chinese punctuation tokens) */
+const FANCHEN_TOKEN_MAP: Record<string, number> = {
+  _: 0,
+  '，': 1,
+  '。': 2,
+  '！': 3,
+  '？': 4,
+  '—': 5,
+  '…': 6,
+  ㄅ: 7,
+  ㄆ: 8,
+  ㄇ: 9,
+  ㄈ: 10,
+  ㄉ: 11,
+  ㄊ: 12,
+  ㄋ: 13,
+  ㄌ: 14,
+  ㄍ: 15,
+  ㄎ: 16,
+  ㄏ: 17,
+  ㄐ: 18,
+  ㄑ: 19,
+  ㄒ: 20,
+  ㄓ: 21,
+  ㄔ: 22,
+  ㄕ: 23,
+  ㄖ: 24,
+  ㄗ: 25,
+  ㄘ: 26,
+  ㄙ: 27,
+  ㄚ: 28,
+  ㄛ: 29,
+  ㄜ: 30,
+  ㄝ: 31,
+  ㄞ: 32,
+  ㄟ: 33,
+  ㄠ: 34,
+  ㄡ: 35,
+  ㄢ: 36,
+  ㄣ: 37,
+  ㄤ: 38,
+  ㄥ: 39,
+  ㄦ: 40,
+  ㄧ: 41,
+  ㄨ: 42,
+  ㄩ: 43,
+  'ˉ': 44,
+  'ˊ': 45,
+  'ˇ': 46,
+  'ˋ': 47,
+  '˙': 48,
+  ' ': 49,
+};
+
+const INIT_TO_BOPO: Record<string, string> = {
+  b: 'ㄅ', p: 'ㄆ', m: 'ㄇ', f: 'ㄈ',
+  d: 'ㄉ', t: 'ㄊ', n: 'ㄋ', l: 'ㄌ',
+  g: 'ㄍ', k: 'ㄎ', h: 'ㄏ',
+  j: 'ㄐ', q: 'ㄑ', x: 'ㄒ',
+  zh: 'ㄓ', ch: 'ㄔ', sh: 'ㄕ', r: 'ㄖ',
+  z: 'ㄗ', c: 'ㄘ', s: 'ㄙ',
+};
+
+const FINAL_TO_BOPO: Record<string, string[]> = {
+  a: ['ㄚ'], o: ['ㄛ'], e: ['ㄜ'], ai: ['ㄞ'], ei: ['ㄟ'], ao: ['ㄠ'], ou: ['ㄡ'],
+  an: ['ㄢ'], en: ['ㄣ'], ang: ['ㄤ'], eng: ['ㄥ'], er: ['ㄦ'],
+  i: ['ㄧ'], ia: ['ㄧ', 'ㄚ'], ie: ['ㄧ', 'ㄝ'], iao: ['ㄧ', 'ㄠ'], iu: ['ㄧ', 'ㄡ'],
+  ian: ['ㄧ', 'ㄢ'], in: ['ㄧ', 'ㄣ'], iang: ['ㄧ', 'ㄤ'], ing: ['ㄧ', 'ㄥ'], iong: ['ㄩ', 'ㄥ'],
+  u: ['ㄨ'], ua: ['ㄨ', 'ㄚ'], uo: ['ㄨ', 'ㄛ'], uai: ['ㄨ', 'ㄞ'], ui: ['ㄨ', 'ㄟ'],
+  uan: ['ㄨ', 'ㄢ'], un: ['ㄨ', 'ㄣ'], uang: ['ㄨ', 'ㄤ'], ong: ['ㄨ', 'ㄥ'], ueng: ['ㄨ', 'ㄥ'],
+  v: ['ㄩ'], ve: ['ㄩ', 'ㄝ'], ue: ['ㄩ', 'ㄝ'], van: ['ㄩ', 'ㄢ'], vn: ['ㄩ', 'ㄣ'],
+};
+
+const TONE_TO_BOPO: Record<number, string> = {
+  1: 'ˉ',
+  2: 'ˊ',
+  3: 'ˇ',
+  4: 'ˋ',
+  5: '˙',
+  0: '˙',
+};
+
+/** Context-aware Pinyin-to-Bopomofo tokenizer for vits-zh-hf-fanchen-C (add_blank = 1) */
+function phonemizeFanchenBopomofo(text: string): number[] {
+  const normalized = text
+    .trim()
+    .replace(/[0-9]/g, (d) => DIGIT_ZH[d] || d)
+    .replace(/[,、：；:;]/g, '，')
+    .replace(/[.]/g, '。')
+    .replace(/[!]/g, '！')
+    .replace(/[?]/g, '？');
+
+  const raw: number[] = [];
+  const items = pinyin(normalized, { type: 'all', toneType: 'num', v: true });
+
+  for (const it of items) {
+    if (!it.isZh) {
+      const id = FANCHEN_TOKEN_MAP[it.origin];
+      if (id !== undefined) raw.push(id);
+      continue;
+    }
+
+    let init = it.initial || '';
+    let fin = (it.final || '').replace(/[0-5]$/, '').replace(/ü/g, 'v');
+    const toneSym = TONE_TO_BOPO[it.num] || 'ˉ';
+
+    if (init === 'y') {
+      init = '';
+      if (fin === 'u') fin = 'v';
+      else if (fin === 'ue') fin = 've';
+      else if (fin === 'uan') fin = 'van';
+      else if (fin === 'un') fin = 'vn';
+      else if (fin === 'ou') fin = 'iu';
+      else if (fin === 'a') fin = 'ia';
+      else if (fin === 'e') fin = 'ie';
+      else if (fin === 'ao') fin = 'iao';
+      else if (fin === 'an') fin = 'ian';
+      else if (fin === 'ang') fin = 'iang';
+      else if (fin === 'ong') fin = 'iong';
+    } else if (init === 'w') {
+      init = '';
+      if (fin === 'a') fin = 'ua';
+      else if (fin === 'o') fin = 'uo';
+      else if (fin === 'ai') fin = 'uai';
+      else if (fin === 'ei') fin = 'ui';
+      else if (fin === 'an') fin = 'uan';
+      else if (fin === 'en') fin = 'un';
+      else if (fin === 'ang') fin = 'uang';
+      else if (fin === 'eng') fin = 'ueng';
+    } else if ((init === 'j' || init === 'q' || init === 'x') && fin.startsWith('u')) {
+      if (fin === 'u') fin = 'v';
+      else if (fin === 'ue') fin = 've';
+      else if (fin === 'uan') fin = 'van';
+      else if (fin === 'un') fin = 'vn';
+    }
+
+    const isApical =
+      (init === 'zh' || init === 'ch' || init === 'sh' || init === 'r' || init === 'z' || init === 'c' || init === 's') &&
+      fin === 'i';
+
+    if (init && INIT_TO_BOPO[init]) {
+      raw.push(FANCHEN_TOKEN_MAP[INIT_TO_BOPO[init]]);
+    }
+    if (!isApical && FINAL_TO_BOPO[fin]) {
+      for (const sym of FINAL_TO_BOPO[fin]) {
+        raw.push(FANCHEN_TOKEN_MAP[sym]);
+      }
+    }
+    raw.push(FANCHEN_TOKEN_MAP[toneSym]);
+  }
+
+  if (raw.length === 0) return [];
+  // Ensure clean trailing stop punctuation so VITS finishes cleanly without tail artifacts
+  const last = raw[raw.length - 1];
+  if (last !== 2 && last !== 3 && last !== 4) {
+    raw.push(2); // '。'
+  }
+
+  // Intersperse blank token (0) as required by add_blank = 1
+  const out: number[] = [0];
+  for (const id of raw) {
+    out.push(id, 0);
+  }
+  return out;
+}
+
+/** Exact Pinyin Initial + Final + Tone tokenizer for custom Piper `phoneme_type: "pinyin"` models */
 function phonemizePinyin(text: string, phonemeIdMap: Record<string, number[]>): number[] {
   const normalized = text.trim().replace(/[0-9]/g, (d) => DIGIT_ZH[d] || d);
   const padId = phonemeIdMap['_']?.[0] ?? 0;
@@ -216,9 +409,7 @@ function phonemizePinyin(text: string, phonemeIdMap: Record<string, number[]>): 
   const items = pinyin(normalized, { type: 'all', toneType: 'num', v: true });
   for (const item of items) {
     if (!item.isZh) {
-      if (phonemeIdMap[item.origin]) {
-        pushToken(item.origin);
-      }
+      if (phonemeIdMap[item.origin]) pushToken(item.origin);
       continue;
     }
 
@@ -227,19 +418,11 @@ function phonemizePinyin(text: string, phonemeIdMap: Record<string, number[]>): 
     if (fin === 've' && !phonemeIdMap['ve'] && phonemeIdMap['ue']) fin = 'ue';
     const tone = String(item.num === 0 ? 5 : item.num);
 
-    if (init && phonemeIdMap[init]) {
-      pushToken(init);
-    } else {
-      ids.push(zeroInitId, padId);
-    }
+    if (init && phonemeIdMap[init]) pushToken(init);
+    else ids.push(zeroInitId, padId);
 
-    if (fin && phonemeIdMap[fin]) {
-      pushToken(fin);
-    }
-
-    if (phonemeIdMap[tone]) {
-      pushToken(tone);
-    }
+    if (fin && phonemeIdMap[fin]) pushToken(fin);
+    if (phonemeIdMap[tone]) pushToken(tone);
   }
 
   ids.push(eosId);
@@ -277,7 +460,7 @@ async function phonemizeEspeak(text: string, espeakVoice: string): Promise<numbe
   });
 }
 
-/** High-quality 4-point Catmull-Rom cubic interpolation pitch resampler (eliminates linear aliasing & flutter) */
+/** High-quality 4-point Catmull-Rom cubic interpolation pitch resampler */
 function resamplePitchCubic(pcm: Float32Array, pitchRatio: number): Float32Array {
   if (Math.abs(pitchRatio - 1.0) < 0.008) return pcm;
   const n = pcm.length;
@@ -300,6 +483,174 @@ function resamplePitchCubic(pcm: Float32Array, pitchRatio: number): Float32Array
   return out;
 }
 
+/** Standard RBJ Audio EQ Biquad Filter */
+function applyBiquad(
+  pcm: Float32Array,
+  sr: number,
+  type: 'highpass' | 'peaking' | 'highshelf' | 'bandpass',
+  freq: number,
+  Q: number,
+  gainDb = 0
+): Float32Array {
+  const w0 = (2 * Math.PI * Math.min(freq, sr * 0.45)) / sr;
+  const cosW = Math.cos(w0);
+  const sinW = Math.sin(w0);
+  const alpha = sinW / (2 * Q);
+  const A = Math.pow(10, gainDb / 40);
+
+  let b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+  if (type === 'highpass') {
+    b0 = (1 + cosW) / 2;
+    b1 = -(1 + cosW);
+    b2 = (1 + cosW) / 2;
+    a0 = 1 + alpha;
+    a1 = -2 * cosW;
+    a2 = 1 - alpha;
+  } else if (type === 'peaking') {
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosW;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosW;
+    a2 = 1 - alpha / A;
+  } else if (type === 'highshelf') {
+    const sqA = Math.sqrt(A);
+    b0 = A * (A + 1 + (A - 1) * cosW + 2 * sqA * alpha);
+    b1 = -2 * A * (A - 1 + (A + 1) * cosW);
+    b2 = A * (A + 1 + (A - 1) * cosW - 2 * sqA * alpha);
+    a0 = A + 1 - (A - 1) * cosW + 2 * sqA * alpha;
+    a1 = 2 * (A - 1 - (A + 1) * cosW);
+    a2 = A + 1 - (A - 1) * cosW - 2 * sqA * alpha;
+  } else if (type === 'bandpass') {
+    b0 = alpha;
+    b1 = 0;
+    b2 = -alpha;
+    a0 = 1 + alpha;
+    a1 = -2 * cosW;
+    a2 = 1 - alpha;
+  }
+
+  const nb0 = b0 / a0, nb1 = b1 / a0, nb2 = b2 / a0;
+  const na1 = a1 / a0, na2 = a2 / a0;
+
+  const out = new Float32Array(pcm.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const x0 = pcm[i];
+    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    out[i] = y0;
+    x2 = x1; x1 = x0;
+    y2 = y1; y1 = y0;
+  }
+  return out;
+}
+
+/**
+ * Studio-grade Vocal Timbre & Presbyphonia (Realistic Vocal Aging) DSP:
+ * - elder_male / elder_female: Adds realistic micro-jitter (5.2Hz+7.1Hz tremor), micro-shimmer,
+ *   mid-high vocal cord raspiness (1.2-3.4kHz asymmetric saturation), envelope-tracked breathiness,
+ *   and anti-muffle EQ (cuts boxy 450Hz mud & boosts 2.8kHz/5kHz presence) so elders sound genuinely
+ *   aged and weathered — NEVER muffled!
+ * - cool_mature (御姐): Crisp, poised articulation with gentle low-mid warmth & clean high-mid presence.
+ * - warm_lively (热心妇女): Bright, forward midrange resonance for an enthusiastic, grounded timbre.
+ * - deep_male (大叔/霸总): Rich chest resonance (190Hz) + crisp consonant presence (2.8kHz).
+ */
+function applyVoiceDspProfile(pcm: Float32Array, sr: number, profile: VoiceDspProfile): Float32Array {
+  if (!profile || profile === 'none') return pcm;
+
+  if (profile === 'deep_male') {
+    let y = applyBiquad(pcm, sr, 'highpass', 75, 0.7);
+    y = applyBiquad(y, sr, 'peaking', 190, 1.1, 2.8);
+    y = applyBiquad(y, sr, 'peaking', 2800, 1.2, 2.2);
+    return y;
+  }
+
+  if (profile === 'cool_mature') {
+    let y = applyBiquad(pcm, sr, 'highpass', 95, 0.7);
+    y = applyBiquad(y, sr, 'peaking', 260, 1.2, 1.5);
+    y = applyBiquad(y, sr, 'peaking', 650, 1.4, -2.0);
+    y = applyBiquad(y, sr, 'highshelf', 3800, 0.8, 2.5);
+    return y;
+  }
+
+  if (profile === 'warm_lively') {
+    let y = applyBiquad(pcm, sr, 'highpass', 110, 0.7);
+    y = applyBiquad(y, sr, 'peaking', 1200, 1.1, 2.8);
+    y = applyBiquad(y, sr, 'peaking', 2600, 1.2, 1.8);
+    return y;
+  }
+
+  if (profile === 'elder_male' || profile === 'elder_female') {
+    const isMale = profile === 'elder_male';
+    const n = pcm.length;
+
+    // 1. Micro-Jitter (irregular vocal cord tremor via fractional delay line, ~0.38ms depth)
+    const jittered = new Float32Array(n);
+    const maxDelay = Math.ceil(sr * 0.0012);
+    const depth = sr * (isMale ? 0.00038 : 0.00042);
+    const f1 = isMale ? 4.9 : 5.6;
+    const f2 = isMale ? 6.8 : 7.9;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const mod = 0.6 * Math.sin(2 * Math.PI * f1 * t) + 0.4 * Math.sin(2 * Math.PI * f2 * t + 1.3);
+      const readPos = i - maxDelay * 0.5 + mod * depth;
+      const idx = Math.floor(readPos);
+      const frac = readPos - idx;
+      const s0 = idx >= 0 && idx < n ? pcm[idx] : 0;
+      const s1 = idx + 1 >= 0 && idx + 1 < n ? pcm[idx + 1] : 0;
+      jittered[i] = s0 + (s1 - s0) * frac;
+    }
+
+    // 2. Mid-high vocal cord raspiness (extract 1.2-3.4kHz band, apply subtle asymmetric gravel)
+    const midBand = applyBiquad(jittered, sr, 'bandpass', isMale ? 1900 : 2300, 1.0);
+    const raspy = new Float32Array(n);
+    let env = 0;
+    // Deterministic fast PRNG for clean envelope-tracked breathiness
+    let seed = 133791;
+    const nextNoise = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return (seed / 0xffffffff) * 2 - 1;
+    };
+    const shimmerDepth = isMale ? 0.09 : 0.11;
+    const breathMix = isMale ? 0.045 : 0.055;
+    const gravelMix = isMale ? 0.32 : 0.28;
+
+    let prevNoise = 0;
+    for (let i = 0; i < n; i++) {
+      const s = jittered[i];
+      const absS = Math.abs(s);
+      env = env * 0.992 + absS * 0.008;
+
+      // Micro-shimmer (amplitude flutter from incomplete vocal fold closure)
+      const t = i / sr;
+      const shimmer =
+        1.0 -
+        shimmerDepth * (0.5 + 0.3 * Math.sin(2 * Math.PI * 8.3 * t) + 0.2 * Math.sin(2 * Math.PI * 13.7 * t));
+
+      // Asymmetric mid-band gravel/sandiness
+      const m = midBand[i] * 3.2;
+      const gravel = Math.tanh(m + 0.22 * m * m) * 0.32;
+
+      // High-passed breath air modulated strictly by vocal envelope (zero background hiss in silence!)
+      const rawNoise = nextNoise();
+      const hpNoise = rawNoise - prevNoise;
+      prevNoise = rawNoise * 0.85;
+      const breath = hpNoise * env * breathMix;
+
+      raspy[i] = s * shimmer + gravel * gravelMix + breath;
+    }
+
+    // 3. Anti-Muffling Presence EQ: strip muddy 420Hz boxiness, keep aged voice crisp & intelligible!
+    let eq = applyBiquad(raspy, sr, 'highpass', isMale ? 95 : 125, 0.75);
+    eq = applyBiquad(eq, sr, 'peaking', 440, 1.15, -3.8); // removes "闷闷的" muffled mud
+    eq = applyBiquad(eq, sr, 'peaking', isMale ? 2600 : 3000, 1.1, 3.6); // crisp aged presence
+    eq = applyBiquad(eq, sr, 'highshelf', 4800, 0.8, 2.2); // airy clarity
+    return eq;
+  }
+
+  return pcm;
+}
+
 /** Gentle peak normalization to -1dB for clean, consistent listening volume */
 function normalizePcm(pcm: Float32Array): Float32Array {
   let peak = 0;
@@ -307,10 +658,13 @@ function normalizePcm(pcm: Float32Array): Float32Array {
     const a = Math.abs(pcm[i]);
     if (a > peak) peak = a;
   }
-  if (peak > 0.01 && peak < 0.85) {
-    const gain = Math.min(2.2, 0.88 / peak);
-    for (let i = 0; i < pcm.length; i++) {
-      pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+  if (peak > 0.01) {
+    const target = 0.88;
+    const gain = Math.min(2.4, target / peak);
+    if (peak > 0.95 || peak < 0.8) {
+      for (let i = 0; i < pcm.length; i++) {
+        pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+      }
     }
   }
   return pcm;
@@ -348,7 +702,7 @@ function splitSentences(text: string): string[] {
   const chunks: string[] = [];
   let cur = '';
   for (const s of parts) {
-    if ((cur + s).length > 110 && cur) {
+    if ((cur + s).length > 95 && cur) {
       chunks.push(cur);
       cur = s;
     } else {
@@ -362,53 +716,83 @@ function splitSentences(text: string): string[] {
 export async function synthesizeOfflineNeuralWav(params: {
   text: string;
   modelId: BundledNeuralModelId;
+  speakerId?: number;
   rateMultiplier: number;
   pitchRatio: number;
   expressiveness?: number;
+  dspProfile?: VoiceDspProfile;
 }): Promise<Blob> {
-  const { config, session } = await getOrLoadNeuralSession(params.modelId);
-  const sampleRate: number = config.audio?.sample_rate || 22050;
-  const espeakVoice: string = config.espeak?.voice || 'cmn';
-  const baseNoise: number = config.inference?.noise_scale ?? 0.667;
-  const baseLength: number = config.inference?.length_scale ?? 1.0;
-  const baseNoiseW: number = config.inference?.noise_w ?? 0.8;
-
-  // Stabilized VITS inference parameters: low noise_scale & noise_w eliminate tremolo/vibrato completely!
-  const isPinyinModel = config.phoneme_type === 'pinyin';
+  const { kind, config, session } = await getOrLoadNeuralSession(params.modelId);
+  const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
   const effectiveSpeed = Math.max(0.55, Math.min(2.0, params.rateMultiplier));
-  const lengthScale = (baseLength / effectiveSpeed) * params.pitchRatio;
-  const noiseScale = isPinyinModel
-    ? Math.min(0.32, baseNoise * (params.expressiveness ?? 0.62))
-    : Math.min(0.45, baseNoise * (params.expressiveness ?? 0.65));
-  const noiseW = isPinyinModel ? Math.min(0.24, baseNoiseW * 0.72) : Math.min(0.42, baseNoiseW * 0.55);
-
   const sentences = splitSentences(params.text);
   const pcmChunks: Float32Array[] = [];
 
-  for (const sent of sentences) {
-    const phonemeIds =
-      isPinyinModel && config.phoneme_id_map
-        ? phonemizePinyin(sent, config.phoneme_id_map)
-        : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
-    if (!phonemeIds || phonemeIds.length === 0) continue;
+  if (kind === 'fanchen') {
+    const sid = params.speakerId ?? 60;
+    const lengthScale = (1.0 / effectiveSpeed) * params.pitchRatio;
+    const noiseScale = Math.max(0.35, Math.min(0.68, 0.55 * (params.expressiveness ?? 1.0)));
+    const noiseScaleW = 0.65;
 
-    const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
-    const feeds: Record<string, ort.Tensor> = {
-      input: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
-      input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
-      scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
-    };
+    for (const sent of sentences) {
+      const tokenIds = phonemizeFanchenBopomofo(sent);
+      if (tokenIds.length === 0) continue;
 
-    if (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0) {
-      feeds.sid = new ort.Tensor('int64', BigInt64Array.from([0n]), [1]);
+      const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
+      const feeds: Record<string, ort.Tensor> = {
+        x: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
+        x_length: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
+        noise_scale: new ort.Tensor('float32', new Float32Array([noiseScale]), [1]),
+        length_scale: new ort.Tensor('float32', new Float32Array([lengthScale]), [1]),
+        noise_scale_w: new ort.Tensor('float32', new Float32Array([noiseScaleW]), [1]),
+        sid: new ort.Tensor('int64', BigInt64Array.from([BigInt(sid)]), [1]),
+      };
+
+      const out = await session.run(feeds);
+      const rawPcm = out.y.data as Float32Array;
+      const shifted = resamplePitchCubic(rawPcm, params.pitchRatio);
+      const shaped = applyVoiceDspProfile(shifted, sampleRate, params.dspProfile || 'none');
+      pcmChunks.push(shaped);
+      pcmChunks.push(new Float32Array(Math.floor(sampleRate * 0.12)));
     }
+  } else {
+    const espeakVoice: string = config.espeak?.voice || 'cmn';
+    const baseNoise: number = config.inference?.noise_scale ?? 0.667;
+    const baseLength: number = config.inference?.length_scale ?? 1.0;
+    const baseNoiseW: number = config.inference?.noise_w ?? 0.8;
+    const isPinyinModel = config.phoneme_type === 'pinyin';
 
-    const out = await session.run(feeds);
-    const rawPcm = out.output.data as Float32Array;
-    const shifted = resamplePitchCubic(rawPcm, params.pitchRatio);
-    pcmChunks.push(shifted);
-    // Small 120ms breath pause between sentences
-    pcmChunks.push(new Float32Array(Math.floor(sampleRate * 0.12)));
+    const lengthScale = (baseLength / effectiveSpeed) * params.pitchRatio;
+    const noiseScale = isPinyinModel
+      ? Math.min(0.45, baseNoise * (params.expressiveness ?? 0.75))
+      : Math.min(0.48, baseNoise * (params.expressiveness ?? 0.68));
+    const noiseW = isPinyinModel ? Math.min(0.32, baseNoiseW * 0.8) : Math.min(0.44, baseNoiseW * 0.58);
+
+    for (const sent of sentences) {
+      const phonemeIds =
+        isPinyinModel && config.phoneme_id_map
+          ? phonemizePinyin(sent, config.phoneme_id_map)
+          : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
+      if (!phonemeIds || phonemeIds.length === 0) continue;
+
+      const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
+      const feeds: Record<string, ort.Tensor> = {
+        input: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
+        input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
+        scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
+      };
+
+      if (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0) {
+        feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(params.speakerId ?? 0)]), [1]);
+      }
+
+      const out = await session.run(feeds);
+      const rawPcm = out.output.data as Float32Array;
+      const shifted = resamplePitchCubic(rawPcm, params.pitchRatio);
+      const shaped = applyVoiceDspProfile(shifted, sampleRate, params.dspProfile || 'none');
+      pcmChunks.push(shaped);
+      pcmChunks.push(new Float32Array(Math.floor(sampleRate * 0.12)));
+    }
   }
 
   const total = pcmChunks.reduce((acc, c) => acc + c.length, 0);

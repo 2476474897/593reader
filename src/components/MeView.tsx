@@ -15,7 +15,6 @@ import {
   Moon,
   Palette,
   Type,
-  Gift,
   Plus,
   Trash2,
   Edit3,
@@ -211,17 +210,6 @@ export const MeView: React.FC<MeViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
-
-        {/* Lifetime Pro Banner */}
-        <div className="px-4 py-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-between shadow-2xs">
-          <div className="flex items-center gap-2.5 text-sm font-semibold">
-            <Gift size={18} className="text-[var(--brand)]" />
-            <span>{zh ? '终身高级会员已激活' : 'Lifetime Pro Unlocked'}</span>
-          </div>
-          <span className="text-xs text-[var(--brand)] font-medium">
-            {zh ? '全部功能已解锁' : 'All Unlocked'}
-          </span>
         </div>
 
         {/* Sync & Notes 2-Column Quick Cards */}

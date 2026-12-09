@@ -6,6 +6,7 @@ import {
   stopSharedAudio,
   synthesizeOfflineNeuralWav,
   unlockAudioOnUserGesture,
+  VoiceDspProfile,
 } from './offlineNeuralTts';
 
 export interface VoicePreset {
@@ -14,8 +15,10 @@ export interface VoicePreset {
   labelEn: string;
   roleType: BookCharacterVoice['roleType'];
   neuralModelId: BundledNeuralModelId;
+  neuralSpeakerId?: number;
   neuralPitchRatio: number;
   expressiveness: number;
+  dspProfile?: VoiceDspProfile;
   pitch: number;
   edgePitch: string;
   rateFactor: number;
@@ -27,7 +30,7 @@ export interface VoicePreset {
   openaiVoice: string;
 }
 
-/** 12 Built-in Offline VITS Neural Mandarin Voice Presets (powered by Chaowen + Huayan + Xiaoya neural models) */
+/** 12 Built-in Offline VITS Neural Mandarin Voice Presets (powered by Fanchen-187 Multi-Speaker + Huayan 22kHz + Presbyphonia Aging DSP) */
 export const VOICE_PRESETS: VoicePreset[] = [
   {
     id: 'narrator_warm',
@@ -36,7 +39,8 @@ export const VOICE_PRESETS: VoicePreset[] = [
     roleType: 'narrator',
     neuralModelId: 'zh_CN-huayan-medium',
     neuralPitchRatio: 1.0,
-    expressiveness: 1.05,
+    expressiveness: 1.0,
+    dspProfile: 'none',
     pitch: 1.0,
     edgePitch: '+0Hz',
     rateFactor: 1.0,
@@ -49,15 +53,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_narrator',
-    label: '男声旁白 · 朝文（沉稳书声普通话）',
-    labelEn: 'Male Narrator · Chaowen',
+    label: '男声旁白 · 凡尘沉稳（高清标准男声）',
+    labelEn: 'Male Narrator · Fanchen',
     roleType: 'narrator',
-    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 60,
     neuralPitchRatio: 1.0,
-    expressiveness: 0.6,
+    expressiveness: 0.92,
+    dspProfile: 'none',
     pitch: 0.96,
     edgePitch: '+0Hz',
-    rateFactor: 0.98,
+    rateFactor: 0.99,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunyangNeural',
     volcVoice: 'BV700_V2_streaming',
@@ -67,13 +73,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'male_young',
-    label: '青年男声 · 朝文（阳光清朗）',
-    labelEn: 'Young Male · Chaowen',
+    label: '青年男声 · 凡尘清朗（阳光清晰）',
+    labelEn: 'Young Male · Fanchen',
     roleType: 'male',
-    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 58,
     neuralPitchRatio: 1.0,
-    expressiveness: 0.64,
-    pitch: 0.96,
+    expressiveness: 0.98,
+    dspProfile: 'none',
+    pitch: 0.98,
     edgePitch: '+0Hz',
     rateFactor: 1.02,
     lang: 'zh-CN',
@@ -85,12 +93,14 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'male_deep',
-    label: '大叔/霸总 · 朝文深沉（低沉浑厚）',
-    labelEn: 'Deep Male · Chaowen Deep',
+    label: '大叔/霸总 · 凡尘低沉（浑厚磁性）',
+    labelEn: 'Deep Male · Fanchen Deep',
     roleType: 'deep_male',
-    neuralModelId: 'zh_CN-chaowen-medium',
-    neuralPitchRatio: 0.93,
-    expressiveness: 0.56,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 69,
+    neuralPitchRatio: 0.95,
+    expressiveness: 0.9,
+    dspProfile: 'deep_male',
     pitch: 0.85,
     edgePitch: '-6Hz',
     rateFactor: 0.95,
@@ -103,12 +113,14 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'male_boy',
-    label: '少年男声 · 朝文少年（清朗朝气）',
-    labelEn: 'Teen Boy · Chaowen Youth',
+    label: '少年男声 · 凡尘少年（清朗朝气）',
+    labelEn: 'Teen Boy · Fanchen Youth',
     roleType: 'boy',
-    neuralModelId: 'zh_CN-chaowen-medium',
-    neuralPitchRatio: 1.06,
-    expressiveness: 0.62,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 15,
+    neuralPitchRatio: 1.04,
+    expressiveness: 1.0,
+    dspProfile: 'none',
     pitch: 1.08,
     edgePitch: '+6Hz',
     rateFactor: 1.05,
@@ -121,12 +133,14 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_gentle',
-    label: '温柔女声 · 华妍（知性情感女主）',
-    labelEn: 'Gentle Female · Huayan',
+    label: '温柔女声 · 凡尘柔雅（知性情感女主）',
+    labelEn: 'Gentle Female · Fanchen',
     roleType: 'female',
-    neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 1.03,
-    expressiveness: 1.1,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 47,
+    neuralPitchRatio: 1.0,
+    expressiveness: 0.98,
+    dspProfile: 'none',
     pitch: 1.04,
     edgePitch: '+0Hz',
     rateFactor: 1.0,
@@ -139,15 +153,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_mature',
-    label: '御姐女声 · 华妍清冷（知性干练）',
-    labelEn: 'Mature Female · Huayan Cool',
+    label: '御姐女声 · 凡尘清冷（干练高冷独立声线）',
+    labelEn: 'Mature Female · Fanchen Cool',
     roleType: 'mature_female',
-    neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 0.94,
-    expressiveness: 1.04,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 80,
+    neuralPitchRatio: 0.96,
+    expressiveness: 0.92,
+    dspProfile: 'cool_mature',
     pitch: 0.98,
     edgePitch: '-3Hz',
-    rateFactor: 0.98,
+    rateFactor: 0.95,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaohanNeural',
     volcVoice: 'BV115_streaming',
@@ -157,15 +173,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_woman',
-    label: '热心妇女 · 华妍爽朗（真实接地气）',
-    labelEn: 'Middle-Aged Woman',
+    label: '热心妇女 · 凡尘爽朗（热情接地气独立声线）',
+    labelEn: 'Warm Woman · Fanchen Lively',
     roleType: 'woman',
-    neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 0.97,
-    expressiveness: 1.12,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 57,
+    neuralPitchRatio: 1.01,
+    expressiveness: 1.08,
+    dspProfile: 'warm_lively',
     pitch: 1.0,
     edgePitch: '-2Hz',
-    rateFactor: 1.04,
+    rateFactor: 1.06,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaomoNeural',
     volcVoice: 'BV033_streaming',
@@ -175,15 +193,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_loli',
-    label: '甜美少女/萝莉 · 华妍少女（软萌清脆）',
-    labelEn: 'Sweet Girl / Loli · Huayan Youth',
+    label: '甜美少女/萝莉 · 凡尘少女（软萌清脆）',
+    labelEn: 'Sweet Girl / Loli · Fanchen Youth',
     roleType: 'loli',
-    neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 1.09,
-    expressiveness: 0.65,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 6,
+    neuralPitchRatio: 1.04,
+    expressiveness: 1.04,
+    dspProfile: 'none',
     pitch: 1.18,
     edgePitch: '+10Hz',
-    rateFactor: 1.04,
+    rateFactor: 1.05,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaoyiNeural',
     volcVoice: 'BV061_streaming',
@@ -197,8 +217,9 @@ export const VOICE_PRESETS: VoicePreset[] = [
     labelEn: 'Cute Child · Huayan Kid',
     roleType: 'child',
     neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 1.17,
-    expressiveness: 0.65,
+    neuralPitchRatio: 1.15,
+    expressiveness: 0.72,
+    dspProfile: 'none',
     pitch: 1.24,
     edgePitch: '+14Hz',
     rateFactor: 1.07,
@@ -211,15 +232,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'elder_grandpa',
-    label: '慈祥老爷爷 · 朝文老者（沧桑稳重）',
+    label: '慈祥老爷爷 · 凡尘老者（沧桑沙哑不发闷）',
     labelEn: 'Grandpa · Elder Male',
     roleType: 'elder_male',
-    neuralModelId: 'zh_CN-chaowen-medium',
-    neuralPitchRatio: 0.88,
-    expressiveness: 0.52,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 69,
+    neuralPitchRatio: 0.94,
+    expressiveness: 0.95,
+    dspProfile: 'elder_male',
     pitch: 0.78,
     edgePitch: '-12Hz',
-    rateFactor: 0.88,
+    rateFactor: 0.85,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunzeNeural',
     volcVoice: 'BV158_streaming',
@@ -229,12 +252,14 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'elder_grandma',
-    label: '和蔼老婆婆 · 华妍老妪（柔和舒缓）',
+    label: '和蔼老婆婆 · 凡尘老妪（苍老慈祥清晰）',
     labelEn: 'Grandma · Elder Female',
     roleType: 'elder_female',
-    neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 0.88,
-    expressiveness: 1.02,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 80,
+    neuralPitchRatio: 0.94,
+    expressiveness: 0.95,
+    dspProfile: 'elder_female',
     pitch: 0.9,
     edgePitch: '-8Hz',
     rateFactor: 0.86,
@@ -300,25 +325,31 @@ const TRANSLIT_CHARS = new Set(
   )
 );
 
-// Characters that almost NEVER appear in a real Chinese person's name (self-check rejection filter)
+// Characters that almost NEVER appear in a real Chinese person's name (only true particles, pronouns, conjunctions & verbs — NEVER common given-name chars like 明/天/雨/风/大/小/高/长/静/花!)
 const BAD_NAME_CHARS =
-  /[不没很太最都也就才却又再还要会能想看听说笑哭叹怒怕担心头手眼嘴脸声话事物人们的了着过吗呢吧啊呀这那哪什么怎为因所虽但而且与和或被把将向往从在到给对比让叫使由自微轻重快慢多少高低长短好坏新旧真假空满冷热明暗早晚前后左右上下内外中间里边旁处时候日月年天地风雨水火村家门房屋床桌椅灯火光影色气味音息马立连急忽突渐终刚已正曾将欲敢肯愿须该应必须竟然居然果然既然虽然突然马上立刻连忙急忙不由不禁微微轻轻冷冷淡淡默默静静悄悄暗暗缓缓慢慢]/;
+  /[不没很太最都也就才却又再还要会能想看听说问笑哭叹怒怕这那哪什么怎为因所虽但而且与和或被把将向往从在到给对比让叫使由自了着过吗呢吧啊呀答喊喝骂哼劝站坐走来去拿摆挥点摇皱抬低转起开闭睁眨咬哪谁怎啥咱俺俩]/;
 
-const TITLE_ANCHOR_RE = /(爷爷|奶奶|婆婆|太爷|太婆|老太|老爷|老汉|老头|阿公|阿婆|大爷|大娘|大婶|婶子|大叔|阿姨|夫人|小姐|公子|少爷|道长|大师|师父|先生|姑娘|丫头|嫂子|老板|村长|掌柜|捕头|将军|大人|王爷|公主|皇后|皇上)$/;
+const TITLE_ANCHOR_RE =
+  /(爷爷|奶奶|婆婆|太爷|太婆|老太|老爷子|老爷|老汉|老头|阿公|阿婆|大爷|大娘|大婶|婶子|大叔|阿姨|夫人|小姐|公子|少爷|道长|大师|师父|师傅|先生|姑娘|丫头|嫂子|老板|村长|掌柜|捕头|将军|大人|王爷|公主|皇后|皇上|老祖|前辈|长老|宗主|掌门|师兄|师姐|师弟|师妹|队长|局长|所长|警官|医生|大夫|老师|校长|教授|主任|经理|老板娘)$/;
 
 const TRAILING_ADVERB_RE =
-  /(马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|淡淡|默默|不由|不禁|还是|已经|正要|起身|转身|抬头|低头|笑着|哭着|点点头|摇摇头|皱眉|叹气|开口|沉声|低声|轻声|冷声|大声|怒声|笑道|说道|问道)$/;
+  /(马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|淡淡|默默|不由|不禁|还是|已经|正要|起身|转身|抬头|低头|笑着|哭着|点点头|摇摇头|皱眉|叹气|开口|沉声|低声|轻声|冷声|大声|怒声|柔声|小声|高声|朗声|厉声|笑道|说道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|哼道|骂道|哭道|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|调侃|吐槽|打趣|安慰|叮嘱|嘱咐|吩咐|此时|这时|闻言|见状|听罢)$/;
+
+const TRAILING_SINGLE_VERB_RE = /[问说道笑喊叫叹怒冷喝忙急回答接哼骂哭听看想站坐走来去着了过的地得又再也都就才却还便乃遂]$/;
+
+const LEADING_PREP_RE = /^(对|向|朝|给|和|跟|与|被|把|让|叫|见|看|听|问|拉|扶|帮|替|陪|等|找|喊|随|同|冲|望|盯|瞧|瞪|拍|推|拽|抱|牵|领|带|送|迎|追|拦|挡|护|救|杀|打|骂|劝|哄|逗|骗|瞒|躲|避|离|近|随)/;
 
 const HARD_STOP_WORDS = new Set([
   '微笑', '冷笑', '苦笑', '大笑', '轻笑', '叹息', '叹气', '点头', '摇头', '皱眉', '沉默', '犹豫',
   '不用担心', '不由担心', '不用客气', '没关系', '不知道', '不明白', '不可能', '不应该', '忍不住',
   '众人', '大家', '村民', '有人', '那人', '此人', '来人', '旁人', '外人', '自己', '对方', '声音',
-  '心里', '心中', '脑海', '目光', '眼神', '脸色', '神色', '表情', '声音', '话音', '此时', '这时',
+  '心里', '心中', '脑海', '目光', '眼神', '脸色', '神色', '表情', '话音', '此时', '这时', '那人',
   '下一刻', '片刻', '半晌', '良久', '随后', '接着', '然后', '于是', '不过', '但是', '虽然', '因为',
+  '一个', '两个', '三个', '几个', '众人', '所有人', '每个人', '其他人', '别人', '他们', '她们', '我们',
+  '你们', '咱们', '大家伙', '老百姓', '年轻人', '中年人', '老年人', '小孩子', '陌生人', '黑衣人',
 ]);
 
 function isTransliteratedForeignName(name: string): boolean {
-  // Foreign names with middle dot like "简·爱", "哈利·波特", "克莱恩·莫雷蒂"
   if (/^[\u4e00-\u9fff]{1,4}[·•][\u4e00-\u9fff]{1,4}$/.test(name)) {
     const clean = name.replace(/[·•]/g, '');
     return !BAD_NAME_CHARS.test(clean);
@@ -329,8 +360,33 @@ function isTransliteratedForeignName(name: string): boolean {
   for (const ch of name) {
     if (TRANSLIT_CHARS.has(ch)) hits++;
   }
-  // 2-char foreign names (里德, 达西, 艾伦, 简爱) require 100% transliteration chars; 3-6 char (史蒂夫, 罗切斯特, 伊丽莎白) require >= 75%
   return name.length === 2 ? hits === 2 : hits / name.length >= 0.75;
+}
+
+function cleanCandidateName(raw: string): string {
+  let name = raw.trim();
+  // Strip trailing 2-char adverbs/speech verbs repeatedly
+  for (let i = 0; i < 3; i++) {
+    const next = name.replace(TRAILING_ADVERB_RE, '').trim();
+    if (next === name || next.length < 2) break;
+    name = next;
+  }
+  // Strip trailing single-char verb/particle (fixes "赵毅问" -> "赵毅", "李追远说" -> "李追远")
+  while (name.length >= 3 && TRAILING_SINGLE_VERB_RE.test(name) && !TITLE_ANCHOR_RE.test(name)) {
+    name = name.slice(0, -1);
+  }
+  // Strip leading preposition/verb when followed by a valid 2-3 char surname name (fixes "对赵毅" -> "赵毅")
+  if (name.length >= 3 && LEADING_PREP_RE.test(name) && !TITLE_ANCHOR_RE.test(name)) {
+    const stripped = name.slice(1);
+    if (
+      (stripped.length === 2 || stripped.length === 3) &&
+      (SURNAMES.has(stripped[0]) || COMPOUND_SURNAMES.some((cs) => stripped.startsWith(cs))) &&
+      !BAD_NAME_CHARS.test(stripped)
+    ) {
+      name = stripped;
+    }
+  }
+  return name;
 }
 
 function isValidChineseCharacterName(name: string): boolean {
@@ -338,17 +394,21 @@ function isValidChineseCharacterName(name: string): boolean {
   if (HARD_STOP_WORDS.has(name)) return false;
   if (/^[一二三四五六七八九十百千第章节回]/.test(name)) return false;
 
-  // 1. Transliterated foreign names (e.g. 史蒂夫, 里德, 罗切斯特, 简·爱, 克莱恩·莫雷蒂)
+  // 1. Transliterated foreign names
   if (isTransliteratedForeignName(name)) return true;
 
   if (name.length > 4) return false;
 
-  // 2. Allow explicit title/kinship names like "李大爷", "王婆婆", "张道长", "老李头"
+  // 2. Explicit title/kinship names like "李大爷", "王婆婆", "张道长", "老李头", "太爷"
   if (TITLE_ANCHOR_RE.test(name)) {
     const prefix = name.replace(TITLE_ANCHOR_RE, '');
-    if (!prefix || prefix.length <= 2) return true;
+    if (!prefix || (prefix.length <= 2 && !BAD_NAME_CHARS.test(prefix))) return true;
   }
-  if (/^[老小阿大][李王张刘陈杨黄赵周吴徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤]/.test(name)) {
+  if (
+    /^[老小阿大][李王张刘陈杨黄赵周吴徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤]/.test(
+      name
+    )
+  ) {
     return true;
   }
 
@@ -372,89 +432,266 @@ interface CandidateStats {
   elderMaleScore: number;
   elderFemaleScore: number;
   womanScore: number;
+  matureFemaleScore: number;
   loliScore: number;
   childScore: number;
   boyScore: number;
+  youngMaleScore: number;
   deepMaleScore: number;
+  youngerBias: number;
+  ageSamples: number[];
 }
 
-function scoreContext(stats: CandidateStats, ctx: string, afterText: string) {
-  // 1. Nearest pronoun after character name (strongest gender signal!)
-  const firstHe = afterText.indexOf('他');
-  const firstShe = afterText.indexOf('她');
-  if (firstHe !== -1 && (firstShe === -1 || firstHe < firstShe) && firstHe < 28) {
-    stats.maleScore += 5;
-  } else if (firstShe !== -1 && (firstHe === -1 || firstShe < firstHe) && firstShe < 28) {
-    stats.femaleScore += 5;
+function parseChineseAge(raw: string): number | null {
+  if (/^\d+$/.test(raw)) {
+    const n = parseInt(raw, 10);
+    return n >= 2 && n <= 120 ? n : null;
+  }
+  const map: Record<string, number> = {
+    一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+  };
+  if (raw === '十') return 10;
+  if (raw.startsWith('十') && raw.length === 2 && map[raw[1]]) return 10 + map[raw[1]];
+  if (raw.endsWith('十') && raw.length === 2 && map[raw[0]]) return map[raw[0]] * 10;
+  if (raw.length === 3 && raw[1] === '十' && map[raw[0]] && map[raw[2]]) {
+    return map[raw[0]] * 10 + map[raw[2]];
+  }
+  if (raw.length === 1 && map[raw]) return map[raw];
+  return null;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * High-precision subject-bound context scorer:
+ * - Strictly separates NARRATION from QUOTED DIALOGUE so addressing "太爷/爷爷/婆婆" inside a quote
+ *   never misclassifies a young protagonist as an elder!
+ * - Extracts exact ages, direct appositives, same-clause pronouns, and speaker self-references.
+ */
+function scoreContext(
+  stats: CandidateStats,
+  fullText: string,
+  matchIndex: number,
+  name: string,
+  spokenQuote?: string
+) {
+  // Extract local sentence/narration around matchIndex, stripping all quoted dialogue!
+  const winStart = Math.max(0, matchIndex - 32);
+  const winEnd = Math.min(fullText.length, matchIndex + name.length + 42);
+  const rawWin = fullText.slice(winStart, winEnd);
+  const narrationOnly = rawWin.replace(/“[^”]*”|"[^"]*"|「[^」]*」/g, ' ');
+
+  // Same-clause text right after NAME (stop at sentence boundary or opening quote)
+  const rawAfter = fullText.slice(matchIndex + name.length, Math.min(fullText.length, matchIndex + name.length + 30));
+  const clauseAfter = rawAfter.split(/[。！？\n“"「]/)[0] || '';
+  const clauseBefore = fullText
+    .slice(Math.max(0, matchIndex - 20), matchIndex)
+    .split(/[。！？\n”"」]/)
+    .pop() || '';
+
+  // 1. Immediate same-clause pronoun after NAME (strongest gender signal, zero cross-sentence bleed!)
+  const firstHe = clauseAfter.indexOf('他');
+  const firstShe = clauseAfter.indexOf('她');
+  if (firstHe !== -1 && (firstShe === -1 || firstHe < firstShe) && firstHe < 22) {
+    stats.maleScore += 6;
+  } else if (firstShe !== -1 && (firstHe === -1 || firstShe < firstHe) && firstShe < 22) {
+    stats.femaleScore += 6;
   }
 
-  // 2. Age & Role cues from surrounding ±45 char window
-  if (/老爷子|老汉|老头|老者|老先生|老夫|老丈|爷爷|太爷|阿公|白须|白胡子/.test(ctx)) {
-    stats.elderMaleScore += 8;
-    stats.maleScore += 4;
+  // 2. Direct appositive descriptors immediately before/after NAME (subject-bound!)
+  if (/(小男孩|小男生|小娃|男童|孩童|小孩|幼童|小孩子|娃娃|小学生)$/.test(clauseBefore) || /^(?:这|那|是|还是)?个?(?:小男孩|小男生|小娃|男童|孩童|小孩|幼童|小孩子|娃娃)/.test(clauseAfter)) {
+    stats.childScore += 22;
+    if (/男孩|男生|男童/.test(clauseBefore + clauseAfter)) stats.maleScore += 8;
   }
-  if (/老太太|婆婆|奶奶|阿婆|太婆|老妇|老妪|白发老妇/.test(ctx)) {
-    stats.elderFemaleScore += 8;
+  if (/(少年|小伙子?|小哥|高中生|初中生|师弟|少爷|公子)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:少年|小伙子?|小哥|高中生|初中生|师弟|少爷|公子)/.test(clauseAfter)) {
+    stats.boyScore += 18;
+    stats.maleScore += 8;
+  }
+  if (/(青年|年轻人|男青年|小青年|大学生)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:青年|年轻人|男青年|小青年|大学生)/.test(clauseAfter)) {
+    stats.youngMaleScore += 18;
+    stats.maleScore += 6;
+  }
+  if (/(中年男人?|中年男子|大叔|壮汉|大汉|汉子|糙汉)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:中年男人?|中年男子|大叔|壮汉|大汉|汉子)/.test(clauseAfter)) {
+    stats.deepMaleScore += 18;
+    stats.maleScore += 8;
+  }
+  if (/(老爷子|老汉|老头子?|老者|老先生|老丈|老翁|老农|老爷爷|老道|太爷|爷爷)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:老爷子|老汉|老头子?|老者|老先生|老丈|老翁|老农|老爷爷)/.test(clauseAfter)) {
+    stats.elderMaleScore += 22;
+    stats.maleScore += 8;
+  }
+  if (/(老太太|老妇人?|老妪|老婆婆|阿婆|奶奶|太婆)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:老太太|老妇人?|老妪|老婆婆|阿婆)/.test(clauseAfter)) {
+    stats.elderFemaleScore += 22;
+    stats.femaleScore += 8;
+  }
+  if (/(中年妇女|妇女|妇人|大婶|婶子|大娘|嫂子|少妇|阿姨)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:中年妇女|妇女|妇人|大婶|婶子|大娘|嫂子|少妇|阿姨)/.test(clauseAfter)) {
+    stats.womanScore += 18;
+    stats.femaleScore += 8;
+  }
+  if (/(小女孩|小姑娘|小丫头|萝莉|少女|女童|姑娘|丫头)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:小女孩|小姑娘|小丫头|萝莉|少女|女童|姑娘|丫头)/.test(clauseAfter)) {
+    stats.loliScore += 18;
+    stats.femaleScore += 8;
+  }
+  if (/(御姐|女强人|女老板|冷艳女子|成熟女子|知性女子)$/.test(clauseBefore) || /^(?:这|那|是)?个?(?:御姐|女强人|女老板|冷艳女子|成熟女子)/.test(clauseAfter)) {
+    stats.matureFemaleScore += 18;
+    stats.femaleScore += 8;
+  }
+
+  // 3. Exact numeric/Chinese age extraction bound to NAME in narration
+  const ageMatch = clauseAfter.match(
+    /^[^，。！？\n]{0,10}?(?:今年|年仅|才|刚|不过|约莫|大概|也就|满打满算)?([0-9一二两三四五六七八九十]{1,3})(?:来|多|几|出头)?岁/
+  );
+  if (ageMatch) {
+    const age = parseChineseAge(ageMatch[1]);
+    if (age !== null) {
+      stats.ageSamples.push(age);
+      if (age <= 12) stats.childScore += 32;
+      else if (age <= 18) {
+        stats.boyScore += 24;
+        stats.loliScore += 18;
+      } else if (age <= 32) {
+        stats.youngMaleScore += 24;
+      } else if (age <= 54) {
+        stats.deepMaleScore += 22;
+        stats.womanScore += 22;
+      } else {
+        stats.elderMaleScore += 32;
+        stats.elderFemaleScore += 32;
+      }
+    }
+  }
+
+  // 4. Close-range narration-only physical/life-stage cues (never from inside quotes!)
+  if (/背着书包|上小学|读小学|稚嫩|童声|奶声奶气|小短腿|踮起脚|仰起小脸/.test(clauseAfter)) {
+    stats.childScore += 10;
+  }
+  if (/白发苍苍|满头白发|花白胡须|白胡子|拄着拐杖|佝偻|颤巍巍|步履蹒跚|苍老/.test(clauseAfter)) {
+    stats.elderMaleScore += 12;
+    stats.elderFemaleScore += 12;
+  }
+  if (/长发|秀发|裙摆|娇躯|俏脸|纤手|美眸|红唇|妩媚|娇声|秀美/.test(clauseAfter)) {
+    stats.femaleScore += 6;
+  }
+  if (/胡须|胡子|喉结|魁梧|粗犷|宽厚|剑眉|阳刚/.test(clauseAfter)) {
+    stats.maleScore += 6;
+    if (/胡须|胡子|魁梧|粗犷/.test(clauseAfter)) stats.deepMaleScore += 6;
+  }
+  if (/小伙|英俊|帅气|阳光|清秀/.test(clauseAfter)) {
+    stats.youngMaleScore += 5;
+  }
+  if (/冷艳|高挑|干练|御姐|气场|高跟鞋|红唇/.test(clauseAfter)) {
+    stats.matureFemaleScore += 6;
     stats.femaleScore += 4;
   }
-  if (/大婶|婶子|大娘|嫂子|夫人|太太|阿姨|妇女|妇人|妻子|媳妇|亲妈|母亲|娘亲/.test(ctx)) {
-    stats.womanScore += 6;
-    stats.femaleScore += 4;
+
+  // 5. Speaker's OWN quoted speech: self-references & kinship direction!
+  if (spokenQuote) {
+    if (/老夫|老朽|老头子我|老汉我|我这把老骨头/.test(spokenQuote)) {
+      stats.elderMaleScore += 22;
+      stats.maleScore += 10;
+    }
+    if (/老婆子|老身|老太太我/.test(spokenQuote)) {
+      stats.elderFemaleScore += 22;
+      stats.femaleScore += 10;
+    }
+    if (/本姑娘|小女子|奴家/.test(spokenQuote)) {
+      stats.loliScore += 12;
+      stats.femaleScore += 10;
+    }
+    if (/老娘|本小姐/.test(spokenQuote)) {
+      stats.matureFemaleScore += 8;
+      stats.femaleScore += 8;
+    }
+    // Calling someone 太爷/爷爷/奶奶/阿公/阿婆/叔/婶/伯/姨 in OWN speech means speaker is YOUNGER!
+    if (/太爷|爷爷|奶奶|外公|外婆|阿公|阿婆|太婆/.test(spokenQuote)) {
+      stats.youngerBias += 4;
+    } else if (/爸|妈|爹|娘|叔叔|阿姨|伯伯|大爷|大娘|大婶|师父|老师/.test(spokenQuote)) {
+      stats.youngerBias += 2;
+    }
   }
-  if (/丫头|姑娘|少女|小姑娘|小女孩|萝莉|妹妹|娇声|脆生生|甜美/.test(ctx)) {
-    stats.loliScore += 6;
-    stats.femaleScore += 4;
-  }
-  if (/小孩|男童|小男孩|小娃|娃娃|幼童|孩童|奶声奶气|童声/.test(ctx)) {
-    stats.childScore += 7;
-  }
-  if (/少年|少爷|公子|小伙|小哥|师弟|年轻人/.test(ctx)) {
-    stats.boyScore += 5;
+
+  // Subtle narration cue if narration (outside quotes) mentions gender near NAME
+  if (/(?:那名|这位|这个)(?:男子|男人|青年|少年|男孩)/.test(narrationOnly)) {
     stats.maleScore += 3;
-  }
-  if (/大叔|汉子|壮汉|大汉|男子|男人|大哥|兄弟|掌门|宗主|将军|老爷|胡须|胡子|喉结|魁梧|粗犷|沉声/.test(ctx)) {
-    stats.deepMaleScore += 4;
-    stats.maleScore += 4;
-  }
-  if (/女子|女人|女孩|姐姐|师姐|长发|秀发|裙|娇躯|俏脸|纤手|美眸|红唇|妩媚|秀美|漂亮|温柔/.test(ctx)) {
-    stats.femaleScore += 5;
+  } else if (/(?:那名|这位|这个)(?:女子|女人|女孩|少女|姑娘|妇人)/.test(narrationOnly)) {
+    stats.femaleScore += 3;
   }
 }
 
 function decideRoleType(s: CandidateStats): BookCharacterVoice['roleType'] {
-  // Explicit name-based title overrides
-  if (/爷爷|老爷子|老汉|老头|太爷|阿公|老丈/.test(s.name)) return 'elder_male';
-  if (/婆婆|奶奶|老太|阿婆|太婆/.test(s.name)) return 'elder_female';
-  if (/大婶|婶|大娘|嫂|夫人|妈|娘|姨|妇女/.test(s.name)) return 'woman';
-  if (/丫头|姑娘|小姐|妹妹|萝莉/.test(s.name)) return 'loli';
+  // 1. Explicit name-based title overrides (100% certain)
+  if (/爷爷|老爷子|老汉|老头|太爷|阿公|老丈|老翁|老道/.test(s.name)) return 'elder_male';
+  if (/婆婆|奶奶|老太|阿婆|太婆|老妪/.test(s.name)) return 'elder_female';
+  if (/大婶|婶子|大娘|嫂子|夫人|太太|阿姨|老板娘|妇女/.test(s.name)) return 'woman';
+  if (/丫头|姑娘|小姐|妹妹|萝莉|师妹/.test(s.name)) return 'loli';
   if (/小孩|男童|小娃|娃娃/.test(s.name)) return 'child';
+  if (/大叔|大爷|掌门|宗主|将军|老爷|村长|掌柜|道长|大师|师父|师傅|长老|老祖|前辈/.test(s.name)) {
+    return 'deep_male';
+  }
+  if (/少爷|公子|师弟|小哥/.test(s.name)) return 'boy';
+  if (/师姐|姐姐/.test(s.name)) return 'mature_female';
 
-  // Weak Chinese & transliterated foreign name prior as tie-breaker only
+  // 2. Determine gender (pronouns + descriptors + weak given-name prior tie-breaker)
   const given = s.name.slice(1);
   let fScore = s.femaleScore;
   let mScore = s.maleScore;
-  if (/[莲英芳秀兰梅菊琴雪霜月婉瑶琳静婷娜薇妮嫣柔蓉菁雯倩桂翠花娟娥娇丽美萍莉莎娅黛芙蕾露丝]/.test(given)) {
-    fScore += 3;
+  if (/[莲英芳秀兰梅菊琴雪霜月婉瑶琳静婷娜薇妮嫣柔蓉菁雯倩桂翠花娟娥娇丽美萍莉莎娅黛芙蕾露丝玉珠莹珍瑶琪]/.test(given)) {
+    fScore += 4;
   }
-  if (/[强伟刚军勇猛虎龙涛江海山峰磊鹏辉豪杰建国维汉三江铁柱夫德克尔特斯雷森]/.test(given)) {
-    mScore += 2;
+  if (/[强伟刚军勇猛虎龙涛江海山峰磊鹏辉豪杰建国维汉三江铁柱夫德克尔特斯雷森彬毅远平明志博浩宇轩辰铭]/.test(given)) {
+    mScore += 3;
   }
-
   const isFemale = fScore > mScore;
 
-  if (s.childScore >= 14 && s.childScore > s.elderMaleScore && s.childScore > s.elderFemaleScore) {
-    return 'child';
+  // 3. Direct median age override if exact ages were extracted from text!
+  if (s.ageSamples.length > 0) {
+    const sortedAges = [...s.ageSamples].sort((a, b) => a - b);
+    const medianAge = sortedAges[Math.floor(sortedAges.length / 2)];
+    if (medianAge <= 12) return 'child';
+    if (medianAge <= 18) return isFemale ? 'loli' : 'boy';
+    if (medianAge <= 33) return isFemale ? 'female' : 'male';
+    if (medianAge <= 55) return isFemale ? 'woman' : 'deep_male';
+    return isFemale ? 'elder_female' : 'elder_male';
   }
+
+  const totalMentions = Math.max(1, s.speechHits + s.actionHits);
+  // Penalize elder score strongly when character frequently addresses elders (太爷/爷爷/奶奶)
+  const effectiveElderMale = Math.max(0, s.elderMaleScore - s.youngerBias * 1.5);
+  const effectiveElderFemale = Math.max(0, s.elderFemaleScore - s.youngerBias * 1.5);
+  const elderMinThreshold = Math.max(18, totalMentions * 0.25);
+
   if (isFemale) {
-    if (s.elderFemaleScore >= 12) return 'elder_female';
-    if (s.womanScore >= 12) return 'woman';
-    if (s.loliScore >= 10) return 'loli';
-    if (s.speechHits > 15 && s.womanScore >= 6) return 'mature_female';
+    if (s.childScore >= 18 && s.childScore > s.loliScore && s.childScore > s.womanScore && s.childScore > effectiveElderFemale) {
+      return 'child';
+    }
+    if (effectiveElderFemale >= elderMinThreshold && effectiveElderFemale > s.womanScore * 1.4 && effectiveElderFemale > s.loliScore * 1.4) {
+      return 'elder_female';
+    }
+    if (s.womanScore >= 16 && s.womanScore > s.loliScore * 1.2 && s.womanScore > s.matureFemaleScore) {
+      return 'woman';
+    }
+    if (s.matureFemaleScore >= 14 && s.matureFemaleScore >= s.loliScore) {
+      return 'mature_female';
+    }
+    if (s.loliScore >= 14 && s.loliScore > s.womanScore) {
+      return 'loli';
+    }
     return 'female';
   } else {
-    if (s.elderMaleScore >= 12) return 'elder_male';
-    if (s.boyScore >= 12 && s.boyScore > s.deepMaleScore) return 'boy';
-    if (s.deepMaleScore >= 12) return 'deep_male';
+    // Child boy vs Teen boy vs Young man vs Deep/Middle-aged man vs Grandpa
+    if (s.childScore >= 18 && s.childScore >= s.boyScore && s.childScore > s.deepMaleScore && s.childScore > effectiveElderMale) {
+      return 'child';
+    }
+    if (effectiveElderMale >= elderMinThreshold && effectiveElderMale > s.deepMaleScore * 1.4 && effectiveElderMale > s.youngMaleScore * 1.4 && effectiveElderMale > s.boyScore * 1.4 && effectiveElderMale > s.childScore * 1.4) {
+      return 'elder_male';
+    }
+    if (s.boyScore >= 14 && s.boyScore > s.deepMaleScore && s.boyScore > s.youngMaleScore) {
+      return 'boy';
+    }
+    if (s.deepMaleScore >= 16 && s.deepMaleScore > s.youngMaleScore * 1.3 && s.deepMaleScore > s.boyScore * 1.3 && s.deepMaleScore > s.childScore * 1.3) {
+      return 'deep_male';
+    }
     return 'male';
   }
 }
@@ -467,8 +704,8 @@ export interface AnalysisProgress {
 }
 
 /**
- * Batched Full-Book Character Analyzer with Self-Check, Alias Merging & Context Gender Inference.
- * Scans ALL chapters in batches of 50 chapters so even 1,000-chapter novels are analyzed accurately without freezing UI.
+ * Batched Full-Book Character Analyzer with Narration/Quote Separation, Exact Age Extraction,
+ * Verb-Contamination Pruning, Alias Merging & Normalized Context Scoring.
  */
 export async function analyzeBookCharacters(
   chapters: ChapterItem[],
@@ -491,26 +728,38 @@ export async function analyzeBookCharacters(
         elderMaleScore: 0,
         elderFemaleScore: 0,
         womanScore: 0,
+        matureFemaleScore: 0,
         loliScore: 0,
         childScore: 0,
         boyScore: 0,
+        youngMaleScore: 0,
         deepMaleScore: 0,
+        youngerBias: 0,
+        ageSamples: [],
       };
       candidates.set(name, s);
     }
     return s;
   };
 
-  // Speech attribution pattern: matches 2-7 CJK/dot chars (Chinese names & foreign transliterations like 史蒂夫/里德/简·爱/罗切斯特)
+  // Pattern 1: Pre-quote explicit speech attribution (non-greedy name capture prevents "赵毅问" + "道："!)
   const speechRe =
-    /([\u4e00-\u9fff·•]{2,7})(?:马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|低声|轻声|沉声|笑着|哭着)?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|说道：|问道：|道：|说：|问：)/g;
+    /(?:^|[，。！？；：、“”"\n\s])([\u4e00-\u9fff·•]{2,6}?)(?:此时|这时|闻言|见状|听罢|马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|淡淡|默默|低声|轻声|沉声|冷声|大声|怒声|柔声|小声|笑着|哭着|点点头|摇摇头)?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|说道：|问道：|笑道：|开口：|解释：|回应：|提醒：|反问：|追问：|嘀咕：|喃喃：|道：|说：|问：|喊：|叫：)/g;
 
-  // Subject action pattern for cross-verification (proves candidate is an actual acting person!)
+  // Pattern 2: Direct Colon-Quote attribution (e.g. "赵毅：“……”" or "谭文彬：“……”")
+  const colonQuoteRe = /(?:^|[，。！？；\n\s])([\u4e00-\u9fff·•]{2,5}?)[：:]\s*([“"「][^”"」]{1,120}[”"」])/g;
+
+  // Pattern 3: Post-quote attribution (e.g. "“……”李追远开口。" / "“……”谭文彬笑了笑。")
+  const postQuoteRe =
+    /([“"「][^”"」]{1,120}[”"」])\s*([\u4e00-\u9fff·•]{2,5}?)(?:说道|笑道|问道|答道|开口|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|笑了笑|点了点头|摇了摇头|叹了口气|哼了一声|冷哼一声|皱了皱眉|说|问|道)(?=[，。！？；\n\s]|$)/g;
+
+  // Pattern 4: Subject action pattern for cross-verification
   const actionRe =
-    /([\u4e00-\u9fff·•]{2,7})(?:点了点头|摇了摇头|皱了皱眉|叹了口气|站起身|转过身|抬起头|低下头|看了看|走过来|走进来|笑了笑|愣了一下|心里一惊|心中一动)/g;
+    /(?:^|[，。！？；\n\s])([\u4e00-\u9fff·•]{2,5}?)(?:点了点头|摇了摇头|皱了皱眉|叹了口气|站起身|转过身|抬起头|低下头|看了看|走过来|走进来|笑了笑|愣了一下|心里一惊|心中一动|眯起眼|摆了摆手|撇了撇嘴)/g;
 
   // English dialogue pattern
-  const enRe = /\b((?:Mr\.|Mrs\.|Miss|Dr\.)?\s*[A-Z][a-z]{2,15})\s+(?:said|replied|asked|cried|whispered|answered|exclaimed|returned)\b/g;
+  const enRe =
+    /\b((?:Mr\.|Mrs\.|Miss|Dr\.)?\s*[A-Z][a-z]{2,15})\s+(?:said|replied|asked|cried|whispered|answered|exclaimed|returned)\b/g;
 
   // Pass 1: Batched scan across ALL chapters
   for (let start = 0; start < total; start += BATCH_SIZE) {
@@ -518,7 +767,7 @@ export async function analyzeBookCharacters(
     onProgress?.({
       currentChapter: end,
       totalChapters: total,
-      stage: `正在扫描第 ${start + 1}–${end} / ${total} 章…`,
+      stage: `正在深度扫描第 ${start + 1}–${end} / ${total} 章…`,
       foundCount: candidates.size,
     });
 
@@ -529,24 +778,45 @@ export async function analyzeBookCharacters(
       let m: RegExpExecArray | null;
       speechRe.lastIndex = 0;
       while ((m = speechRe.exec(text)) !== null) {
-        let name = m[1].replace(TRAILING_ADVERB_RE, '').trim();
+        const name = cleanCandidateName(m[1]);
         if (!isValidChineseCharacterName(name)) continue;
         const st = getOrCreate(name);
         st.speechHits += 1;
-        const ctx = text.slice(Math.max(0, m.index - 45), Math.min(text.length, m.index + 55));
-        const after = text.slice(m.index + name.length, Math.min(text.length, m.index + name.length + 40));
-        scoreContext(st, ctx, after);
+        const namePos = m.index + m[0].indexOf(name);
+        // Grab the quote immediately following this speech attribution if present
+        const afterVerb = text.slice(m.index + m[0].length, m.index + m[0].length + 140);
+        const qm = afterVerb.match(/^\s*[“"「]([^”"」]{1,120})[”"」]/);
+        scoreContext(st, text, namePos >= 0 ? namePos : m.index, name, qm?.[1]);
+      }
+
+      colonQuoteRe.lastIndex = 0;
+      while ((m = colonQuoteRe.exec(text)) !== null) {
+        const name = cleanCandidateName(m[1]);
+        if (!isValidChineseCharacterName(name)) continue;
+        const st = getOrCreate(name);
+        st.speechHits += 1;
+        const namePos = m.index + m[0].indexOf(name);
+        scoreContext(st, text, namePos >= 0 ? namePos : m.index, name, m[2]);
+      }
+
+      postQuoteRe.lastIndex = 0;
+      while ((m = postQuoteRe.exec(text)) !== null) {
+        const name = cleanCandidateName(m[2]);
+        if (!isValidChineseCharacterName(name)) continue;
+        const st = getOrCreate(name);
+        st.speechHits += 1;
+        const namePos = m.index + m[0].indexOf(name, m[1].length);
+        scoreContext(st, text, namePos >= 0 ? namePos : m.index, name, m[1]);
       }
 
       actionRe.lastIndex = 0;
       while ((m = actionRe.exec(text)) !== null) {
-        let name = m[1].replace(TRAILING_ADVERB_RE, '').trim();
+        const name = cleanCandidateName(m[1]);
         if (!isValidChineseCharacterName(name)) continue;
         const st = getOrCreate(name);
         st.actionHits += 1;
-        const ctx = text.slice(Math.max(0, m.index - 40), Math.min(text.length, m.index + 50));
-        const after = text.slice(m.index + name.length, Math.min(text.length, m.index + name.length + 35));
-        scoreContext(st, ctx, after);
+        const namePos = m.index + m[0].indexOf(name);
+        scoreContext(st, text, namePos >= 0 ? namePos : m.index, name);
       }
 
       enRe.lastIndex = 0;
@@ -563,27 +833,72 @@ export async function analyzeBookCharacters(
       }
     }
 
-    // Yield to browser UI thread so progress bar renders smoothly
     await new Promise((r) => window.setTimeout(r, 0));
   }
 
-  // Pass 2: Self-Check & Alias Merging (e.g., merge "追远" into "李追远", remove low-confidence noise)
+  // Pass 2: Self-Check, Contamination Pruning & Alias Merging
   onProgress?.({
     currentChapter: total,
     totalChapters: total,
-    stage: '自检去伪、合并别名与性别年龄判定中…',
+    stage: '自检去伪、清理动词粘连、合并别名与年龄性别校准中…',
     foundCount: candidates.size,
   });
 
+  const mergeStatsInto = (target: CandidateStats, source: CandidateStats) => {
+    target.speechHits += source.speechHits;
+    target.actionHits += source.actionHits;
+    target.maleScore += source.maleScore;
+    target.femaleScore += source.femaleScore;
+    target.elderMaleScore += source.elderMaleScore;
+    target.elderFemaleScore += source.elderFemaleScore;
+    target.womanScore += source.womanScore;
+    target.matureFemaleScore += source.matureFemaleScore;
+    target.loliScore += source.loliScore;
+    target.childScore += source.childScore;
+    target.boyScore += source.boyScore;
+    target.youngMaleScore += source.youngMaleScore;
+    target.deepMaleScore += source.deepMaleScore;
+    target.youngerBias += source.youngerBias;
+    target.ageSamples.push(...source.ageSamples);
+  };
+
   const allStats = Array.from(candidates.values());
-  const fullNames = allStats.filter(
-    (s) => (s.name.length === 3 || s.name.includes('·') || s.name.includes('•')) && s.speechHits + s.actionHits >= 2
-  );
   const mergedDrop = new Set<string>();
 
+  // 2a. Merge verb/adverb-contaminated variants (e.g. "赵毅问" / "赵毅走" -> "赵毅")
+  for (const cand of allStats) {
+    if (cand.name.length >= 3 && !TITLE_ANCHOR_RE.test(cand.name)) {
+      const prefix2 = cand.name.slice(0, 2);
+      const base2 = candidates.get(prefix2);
+      const candTotal = cand.speechHits + cand.actionHits;
+      if (base2 && base2 !== cand && base2.speechHits + base2.actionHits >= Math.max(3, candTotal * 2)) {
+        mergeStatsInto(base2, cand);
+        mergedDrop.add(cand.name);
+        continue;
+      }
+      if (cand.name.length >= 4) {
+        const prefix3 = cand.name.slice(0, 3);
+        const base3 = candidates.get(prefix3);
+        if (base3 && base3 !== cand && base3.speechHits + base3.actionHits >= Math.max(3, candTotal * 2)) {
+          mergeStatsInto(base3, cand);
+          mergedDrop.add(cand.name);
+          continue;
+        }
+      }
+    }
+  }
+
+  // 2b. Merge Chinese given-name aliases ("追远" -> "李追远", "文彬" -> "谭文彬") & foreign first-name aliases
+  const fullNames = allStats.filter(
+    (s) =>
+      !mergedDrop.has(s.name) &&
+      (s.name.length === 3 || s.name.includes('·') || s.name.includes('•')) &&
+      s.speechHits + s.actionHits >= 2
+  );
+
   for (const shortSt of allStats) {
+    if (mergedDrop.has(shortSt.name)) continue;
     if (shortSt.name.includes('·') || shortSt.name.includes('•')) continue;
-    // Merge Chinese given-name suffix ("追远" -> "李追远") OR foreign first-name prefix ("克莱恩" -> "克莱恩·莫雷蒂")
     const fullMatch = fullNames.find(
       (full) =>
         full.name !== shortSt.name &&
@@ -592,31 +907,65 @@ export async function analyzeBookCharacters(
             (full.name.startsWith(`${shortSt.name}·`) || full.name.startsWith(`${shortSt.name}•`))))
     );
     if (fullMatch) {
-      fullMatch.speechHits += shortSt.speechHits;
-      fullMatch.actionHits += shortSt.actionHits;
-      fullMatch.maleScore += shortSt.maleScore;
-      fullMatch.femaleScore += shortSt.femaleScore;
-      fullMatch.elderMaleScore += shortSt.elderMaleScore;
-      fullMatch.elderFemaleScore += shortSt.elderFemaleScore;
-      fullMatch.womanScore += shortSt.womanScore;
-      fullMatch.loliScore += shortSt.loliScore;
-      fullMatch.childScore += shortSt.childScore;
-      fullMatch.boyScore += shortSt.boyScore;
-      fullMatch.deepMaleScore += shortSt.deepMaleScore;
+      mergeStatsInto(fullMatch, shortSt);
       mergedDrop.add(shortSt.name);
     }
   }
 
-  // Minimum threshold scales slightly with book length to keep precision high
-  const minTotalHits = total > 80 ? 3 : total > 15 ? 2 : 1;
+  // Pass 2c: Extra targeted age/gender sweep for top characters across the book (finds ages even in non-dialogue narration!)
+  const minTotalHits = total > 200 ? 3 : total > 30 ? 2 : 1;
   const verified = allStats
     .filter((s) => !mergedDrop.has(s.name))
     .filter((s) => s.speechHits >= 1 && s.speechHits + s.actionHits >= minTotalHits)
     .sort((a, b) => b.speechHits * 2 + b.actionHits - (a.speechHits * 2 + a.actionHits))
-    .slice(0, 45);
+    .slice(0, 180);
 
-  const malePool = ['male_young', 'male_deep', 'male_boy'];
-  const femalePool = ['female_gentle', 'female_mature', 'female_woman', 'female_loli'];
+  // Quick age/descriptor pass over first 40 chapters (where protagonists' ages & identities are introduced!)
+  const topForAgePass = verified.slice(0, 35);
+  if (topForAgePass.length > 0) {
+    const introChapters = chapters.slice(0, Math.min(total, 60));
+    const introText = introChapters.map((c) => c.plainText || '').join('\n');
+    const cleanIntro = introText.replace(/“[^”]*”|"[^"]*"|「[^」]*」/g, ' ');
+    for (const st of topForAgePass) {
+      const esc = escapeRegExp(st.name);
+      const ageRe = new RegExp(
+        `${esc}[^，。！？\\n]{0,12}?(?:今年|年仅|才|刚|不过|约莫|大概|也就)?([0-9一二两三四五六七八九十]{1,3})(?:来|多|几|出头)?岁`,
+        'g'
+      );
+      let am: RegExpExecArray | null;
+      while ((am = ageRe.exec(cleanIntro)) !== null) {
+        const age = parseChineseAge(am[1]);
+        if (age !== null) st.ageSamples.push(age);
+      }
+      // Also check direct role definitions in intro narration (e.g. "李追远还是个孩子", "谭文彬是个年轻人")
+      const defRe = new RegExp(
+        `${esc}[^，。！？\\n]{0,8}?(?:是个|还是个|本是|不过是个|只是个)(小男孩|小男生|小孩子?|男孩|少年|青年|年轻人|小伙子?|小姑娘|小女孩|少女|姑娘|中年人?|大叔|大婶|老头|老者|老太太|婆婆)`,
+        'g'
+      );
+      let dm: RegExpExecArray | null;
+      while ((dm = defRe.exec(cleanIntro)) !== null) {
+        const role = dm[1];
+        if (/小男孩|小男生|小孩子?|男孩/.test(role)) st.childScore += 30;
+        else if (/少年/.test(role)) st.boyScore += 25;
+        else if (/青年|年轻人|小伙子?/.test(role)) st.youngMaleScore += 25;
+        else if (/小姑娘|小女孩|少女|姑娘/.test(role)) {
+          st.loliScore += 25;
+          st.femaleScore += 10;
+        } else if (/中年人?|大叔/.test(role)) st.deepMaleScore += 25;
+        else if (/大婶/.test(role)) {
+          st.womanScore += 25;
+          st.femaleScore += 10;
+        } else if (/老头|老者/.test(role)) st.elderMaleScore += 30;
+        else if (/老太太|婆婆/.test(role)) {
+          st.elderFemaleScore += 30;
+          st.femaleScore += 10;
+        }
+      }
+    }
+  }
+
+  const malePool = ['male_young', 'female_narrator'];
+  const femalePool = ['female_gentle', 'female_mature'];
   let mIdx = 0;
   let fIdx = 0;
 
@@ -812,9 +1161,11 @@ export async function playTtsSegment(
     const wavBlob = await synthesizeOfflineNeuralWav({
       text: cleanText,
       modelId: preset.neuralModelId,
+      speakerId: preset.neuralSpeakerId,
       rateMultiplier: rateMultiplier * preset.rateFactor,
       pitchRatio: preset.neuralPitchRatio,
       expressiveness: preset.expressiveness,
+      dspProfile: preset.dspProfile,
     });
     await playBlobWithSharedAudio(wavBlob);
     return;
