@@ -28,7 +28,8 @@
     "lucide-react": "^0.469.0",
     "mammoth": "^1.8.0",
     "marked": "^15.0.6",
-    "pdfjs-dist": "^4.10.38"
+    "pdfjs-dist": "^4.10.38",
+    "pinyin-pro": "^3.29.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.9",

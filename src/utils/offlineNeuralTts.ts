@@ -1,6 +1,7 @@
 // @ts-ignore
 import createPiperPhonemizeImport from '@diffusionstudio/piper-wasm';
 import * as ort from 'onnxruntime-web/wasm';
+import { pinyin } from 'pinyin-pro';
 
 const createPiperPhonemize: any =
   typeof createPiperPhonemizeImport === 'function'
@@ -188,7 +189,70 @@ async function getOrLoadNeuralSession(modelId: string): Promise<LoadedSession> {
   return loader;
 }
 
-async function phonemizeText(text: string, espeakVoice: string): Promise<number[]> {
+const DIGIT_ZH: Record<string, string> = {
+  '0': '零',
+  '1': '一',
+  '2': '二',
+  '3': '三',
+  '4': '四',
+  '5': '五',
+  '6': '六',
+  '7': '七',
+  '8': '八',
+  '9': '九',
+};
+
+/** Exact Pinyin Initial + Final + Tone tokenizer for Piper `phoneme_type: "pinyin"` models (chaowen & xiao_ya) */
+function phonemizePinyin(text: string, phonemeIdMap: Record<string, number[]>): number[] {
+  const normalized = text.trim().replace(/[0-9]/g, (d) => DIGIT_ZH[d] || d);
+  const padId = phonemeIdMap['_']?.[0] ?? 0;
+  const bosId = phonemeIdMap['^']?.[0] ?? 1;
+  const eosId = phonemeIdMap['$']?.[0] ?? 2;
+  const zeroInitId = phonemeIdMap['Ø']?.[0] ?? 3;
+
+  const ids: number[] = [bosId, padId];
+  const pushToken = (tok: string) => {
+    const mapped = phonemeIdMap[tok];
+    if (mapped && mapped.length > 0) {
+      for (const id of mapped) ids.push(id);
+      ids.push(padId);
+    }
+  };
+
+  const items = pinyin(normalized, { type: 'all', toneType: 'num', v: true });
+  for (const item of items) {
+    if (!item.isZh) {
+      if (phonemeIdMap[item.origin]) {
+        pushToken(item.origin);
+      }
+      continue;
+    }
+
+    const init = item.initial || '';
+    let fin = (item.final || '').replace(/[0-5]$/, '').replace(/ü/g, 'v');
+    if (fin === 've' && !phonemeIdMap['ve'] && phonemeIdMap['ue']) fin = 'ue';
+    const tone = String(item.num === 0 ? 5 : item.num);
+
+    if (init && phonemeIdMap[init]) {
+      pushToken(init);
+    } else {
+      ids.push(zeroInitId, padId);
+    }
+
+    if (fin && phonemeIdMap[fin]) {
+      pushToken(fin);
+    }
+
+    if (phonemeIdMap[tone]) {
+      pushToken(tone);
+    }
+  }
+
+  ids.push(eosId);
+  return ids;
+}
+
+async function phonemizeEspeak(text: string, espeakVoice: string): Promise<number[]> {
   const input = JSON.stringify([{ text: text.trim() }]);
   const piperWasm = getBaseAssetUrl('piper_phonemize.wasm');
   const piperData = getBaseAssetUrl('piper_phonemize.data');
@@ -300,7 +364,10 @@ export async function synthesizeOfflineNeuralWav(params: {
   const pcmChunks: Float32Array[] = [];
 
   for (const sent of sentences) {
-    const phonemeIds = await phonemizeText(sent, espeakVoice);
+    const phonemeIds =
+      config.phoneme_type === 'pinyin' && config.phoneme_id_map
+        ? phonemizePinyin(sent, config.phoneme_id_map)
+        : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
     if (!phonemeIds || phonemeIds.length === 0) continue;
 
     const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
