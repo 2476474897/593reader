@@ -60,7 +60,9 @@ export const StatisticsView: React.FC<StatisticsViewProps> = ({ books, sessions,
     <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-[var(--brand)]">PRO ANALYTICS</p>
+          <p className="text-xs font-semibold uppercase tracking-widest text-[var(--brand)]">
+            {lang === 'zh' ? '阅读统计与成就' : 'PRO ANALYTICS'}
+          </p>
           <h1 className="font-editorial text-2xl font-semibold">{t('statistics', lang)}</h1>
         </div>
         <button
@@ -100,12 +102,12 @@ export const StatisticsView: React.FC<StatisticsViewProps> = ({ books, sessions,
             {lang === 'zh' ? '阅读热力图（近 16 周）' : 'Reading Heatmap (Last 16 Weeks)'}
           </h2>
           <div className="flex items-center gap-1.5 text-[10px] text-[var(--muted)]">
-            <span>Less</span>
+            <span>{lang === 'zh' ? '少' : 'Less'}</span>
             <span className="w-3 h-3 rounded-xs bg-[var(--secondary)]" />
             <span className="w-3 h-3 rounded-xs bg-[#B14530]/35" />
             <span className="w-3 h-3 rounded-xs bg-[#B14530]/65" />
             <span className="w-3 h-3 rounded-xs bg-[#B14530]" />
-            <span>More</span>
+            <span>{lang === 'zh' ? '多' : 'More'}</span>
           </div>
         </div>
         <div className="grid grid-flow-col grid-rows-7 gap-1.5 overflow-x-auto py-1">

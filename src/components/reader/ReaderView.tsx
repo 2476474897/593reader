@@ -59,8 +59,10 @@ import {
   ROLE_TYPE_LABELS,
   segmentChapterForMultiRole,
   stopAllTtsPlayback,
+  unlockAudioOnUserGesture,
   VOICE_PRESETS,
 } from '../../utils/ttsEngine';
+import { useEdgeSwipeBack } from '../../utils/useEdgeSwipeBack';
 
 interface ReaderViewProps {
   book: BookItem;
@@ -136,8 +138,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
   const [charVoices, setCharVoices] = useState<BookCharacterVoice[]>(book.characterVoices || []);
   const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
+  const [testingCharName, setTestingCharName] = useState<string | null>(null);
   const [newCharName, setNewCharName] = useState('');
   const ttsAbortRef = useRef(false);
+
+  // Left-edge swipe-right back inside Reader: closes drawer or exits back to Bookshelf!
+  useEdgeSwipeBack(true, () => {
+    if (drawer !== 'none' && drawer !== 'menu') setDrawer('menu');
+    else if (drawer === 'menu') setDrawer('none');
+    else onClose();
+  });
 
   // Auto-read state
   const [autoReading, setAutoReading] = useState(false);
@@ -575,6 +585,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setCurrentSpeakerLabel('');
       return;
     }
+    unlockAudioOnUserGesture();
     const text = currentChapter?.plainText || '';
     if (!text) return;
     ttsAbortRef.current = false;
@@ -1052,12 +1063,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
                       style={{ borderColor: theme.border }}
                     >
-                      <option value='Georgia, "Songti SC", "Noto Serif SC", serif'>Editorial Serif (宋体 / Georgia)</option>
-                      <option value='"Kaiti SC", "STKaiti", Georgia, serif'>Classical Kai (楷体)</option>
-                      <option value='-apple-system, "PingFang SC", Inter, sans-serif'>Clean Sans (苹方 / Inter)</option>
+                      <option value='Georgia, "Songti SC", "Noto Serif SC", serif'>{lang === 'zh' ? '书刊衬线（宋体 / Georgia）' : 'Editorial Serif'}</option>
+                      <option value='"Kaiti SC", "STKaiti", Georgia, serif'>{lang === 'zh' ? '古典楷体' : 'Classical Kai'}</option>
+                      <option value='-apple-system, "PingFang SC", Inter, sans-serif'>{lang === 'zh' ? '现代无衬线（苹方）' : 'Clean Sans'}</option>
                       {customFonts.map((f) => (
                         <option key={f.fileName} value={`"${f.name}", serif`}>
-                          {f.name} (Custom)
+                          {f.name} ({lang === 'zh' ? '自定义' : 'Custom'})
                         </option>
                       ))}
                     </select>
@@ -1137,17 +1148,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div>
                     <label className="block opacity-70 mb-1">{lang === 'zh' ? '章节标题样式 (Pro)' : 'Chapter Title Style'}</label>
                     <div className="grid grid-cols-3 gap-1.5">
-                      {(['classic', 'editorial', 'ornamental', 'ribbon', 'minimal'] as const).map((ts) => (
+                      {(
+                        [
+                          { id: 'classic', zh: '经典居中', en: 'Classic' },
+                          { id: 'editorial', zh: '左线书刊', en: 'Editorial' },
+                          { id: 'ornamental', zh: '雕版双线', en: 'Ornamental' },
+                          { id: 'ribbon', zh: '胶囊彩带', en: 'Ribbon' },
+                          { id: 'minimal', zh: '极简留白', en: 'Minimal' },
+                        ] as const
+                      ).map((ts) => (
                         <button
-                          key={ts}
-                          onClick={() => onUpdateReaderSettings({ titleStyle: ts })}
-                          className="py-1 rounded border capitalize cursor-pointer text-[11px]"
+                          key={ts.id}
+                          onClick={() => onUpdateReaderSettings({ titleStyle: ts.id })}
+                          className="py-1 rounded border cursor-pointer text-[11px]"
                           style={{
-                            borderColor: (readerSettings.titleStyle || 'classic') === ts ? theme.accent : theme.border,
-                            backgroundColor: (readerSettings.titleStyle || 'classic') === ts ? `${theme.accent}18` : undefined,
+                            borderColor: (readerSettings.titleStyle || 'classic') === ts.id ? theme.accent : theme.border,
+                            backgroundColor: (readerSettings.titleStyle || 'classic') === ts.id ? `${theme.accent}18` : undefined,
                           }}
                         >
-                          {ts}
+                          {lang === 'zh' ? ts.zh : ts.en}
                         </button>
                       ))}
                     </div>
@@ -1156,20 +1175,30 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div>
                     <label className="block opacity-70 mb-1">{lang === 'zh' ? '翻页音效' : 'Page-Turn Sound'}</label>
                     <div className="grid grid-cols-4 gap-1">
-                      {(['off', 'book', 'magazine', 'natural', 'quick', 'quiet', 'soft'] as const).map((snd) => (
+                      {(
+                        [
+                          { id: 'off', zh: '关闭', en: 'Off' },
+                          { id: 'book', zh: '书本', en: 'Book' },
+                          { id: 'magazine', zh: '杂志', en: 'Magazine' },
+                          { id: 'natural', zh: '自然', en: 'Natural' },
+                          { id: 'quick', zh: '清脆', en: 'Quick' },
+                          { id: 'quiet', zh: '静谧', en: 'Quiet' },
+                          { id: 'soft', zh: '轻柔', en: 'Soft' },
+                        ] as const
+                      ).map((snd) => (
                         <button
-                          key={snd}
+                          key={snd.id}
                           onClick={() => {
-                            onUpdateReaderSettings({ pageTurnSound: snd });
-                            playPageTurnSound(snd);
+                            onUpdateReaderSettings({ pageTurnSound: snd.id });
+                            playPageTurnSound(snd.id);
                           }}
-                          className="py-1 rounded border capitalize cursor-pointer text-[10px]"
+                          className="py-1 rounded border cursor-pointer text-[10px]"
                           style={{
-                            borderColor: (readerSettings.pageTurnSound || 'soft') === snd ? theme.accent : theme.border,
-                            backgroundColor: (readerSettings.pageTurnSound || 'soft') === snd ? `${theme.accent}18` : undefined,
+                            borderColor: (readerSettings.pageTurnSound || 'soft') === snd.id ? theme.accent : theme.border,
+                            backgroundColor: (readerSettings.pageTurnSound || 'soft') === snd.id ? `${theme.accent}18` : undefined,
                           }}
                         >
-                          {snd}
+                          {lang === 'zh' ? snd.zh : snd.en}
                         </button>
                       ))}
                     </div>
@@ -1178,17 +1207,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div>
                     <label className="block opacity-70 mb-1">{lang === 'zh' ? '脚注弹窗样式' : 'Footnote Popup Style'}</label>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {(['paper', 'bubble', 'sticky', 'classic'] as const).map((fs) => (
+                      {(
+                        [
+                          { id: 'paper', zh: '纸张卡片', en: 'Paper' },
+                          { id: 'bubble', zh: '圆角气泡', en: 'Bubble' },
+                          { id: 'sticky', zh: '暖黄便签', en: 'Sticky' },
+                          { id: 'classic', zh: '经典方框', en: 'Classic' },
+                        ] as const
+                      ).map((fs) => (
                         <button
-                          key={fs}
-                          onClick={() => onUpdateReaderSettings({ footnoteStyle: fs })}
-                          className="py-1 rounded border capitalize cursor-pointer"
+                          key={fs.id}
+                          onClick={() => onUpdateReaderSettings({ footnoteStyle: fs.id })}
+                          className="py-1 rounded border cursor-pointer"
                           style={{
-                            borderColor: readerSettings.footnoteStyle === fs ? theme.accent : theme.border,
-                            backgroundColor: readerSettings.footnoteStyle === fs ? `${theme.accent}18` : undefined,
+                            borderColor: readerSettings.footnoteStyle === fs.id ? theme.accent : theme.border,
+                            backgroundColor: readerSettings.footnoteStyle === fs.id ? `${theme.accent}18` : undefined,
                           }}
                         >
-                          {fs}
+                          {lang === 'zh' ? fs.zh : fs.en}
                         </button>
                       ))}
                     </div>
@@ -1220,17 +1256,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div>
                     <label className="block opacity-70 mb-1.5">{lang === 'zh' ? '纸张纹理背景 (Pro)' : 'Paper Texture (Pro)'}</label>
                     <div className="grid grid-cols-4 gap-1.5">
-                      {(['none', 'linen', 'parchment', 'grid'] as const).map((tex) => (
+                      {(
+                        [
+                          { id: 'none', zh: '无纹理', en: 'None' },
+                          { id: 'linen', zh: '亚麻布纹', en: 'Linen' },
+                          { id: 'parchment', zh: '羊皮纸点', en: 'Parchment' },
+                          { id: 'grid', zh: '淡雅方格', en: 'Grid' },
+                        ] as const
+                      ).map((tex) => (
                         <button
-                          key={tex}
-                          onClick={() => onUpdateReaderSettings({ paperTexture: tex })}
-                          className="py-1.5 rounded-lg border capitalize cursor-pointer text-[11px]"
+                          key={tex.id}
+                          onClick={() => onUpdateReaderSettings({ paperTexture: tex.id })}
+                          className="py-1.5 rounded-lg border cursor-pointer text-[11px]"
                           style={{
-                            borderColor: (readerSettings.paperTexture || 'none') === tex ? theme.accent : theme.border,
-                            backgroundColor: (readerSettings.paperTexture || 'none') === tex ? `${theme.accent}18` : undefined,
+                            borderColor: (readerSettings.paperTexture || 'none') === tex.id ? theme.accent : theme.border,
+                            backgroundColor: (readerSettings.paperTexture || 'none') === tex.id ? `${theme.accent}18` : undefined,
                           }}
                         >
-                          {tex}
+                          {lang === 'zh' ? tex.zh : tex.en}
                         </button>
                       ))}
                     </div>
@@ -1239,17 +1282,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div>
                     <label className="block opacity-70 mb-1.5">{lang === 'zh' ? '动态主题特效 (Pro)' : 'Dynamic Effects (Pro)'}</label>
                     <div className="grid grid-cols-3 gap-1.5">
-                      {(['none', 'snow', 'rain', 'leaves', 'meteors'] as const).map((ef) => (
+                      {(
+                        [
+                          { id: 'none', zh: '关闭', en: 'None' },
+                          { id: 'snow', zh: '飘雪', en: 'Snow' },
+                          { id: 'rain', zh: '细雨', en: 'Rain' },
+                          { id: 'leaves', zh: '落叶', en: 'Leaves' },
+                          { id: 'meteors', zh: '流星', en: 'Meteors' },
+                        ] as const
+                      ).map((ef) => (
                         <button
-                          key={ef}
-                          onClick={() => onUpdateReaderSettings({ dynamicEffect: ef })}
-                          className="py-1.5 rounded-lg border capitalize cursor-pointer"
+                          key={ef.id}
+                          onClick={() => onUpdateReaderSettings({ dynamicEffect: ef.id })}
+                          className="py-1.5 rounded-lg border cursor-pointer"
                           style={{
-                            borderColor: readerSettings.dynamicEffect === ef ? theme.accent : theme.border,
-                            backgroundColor: readerSettings.dynamicEffect === ef ? `${theme.accent}18` : undefined,
+                            borderColor: readerSettings.dynamicEffect === ef.id ? theme.accent : theme.border,
+                            backgroundColor: readerSettings.dynamicEffect === ef.id ? `${theme.accent}18` : undefined,
                           }}
                         >
-                          {ef}
+                          {lang === 'zh' ? ef.zh : ef.en}
                         </button>
                       ))}
                     </div>
@@ -1550,21 +1601,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <button
-                                  onClick={() => {
+                                  disabled={testingCharName === ch.name}
+                                  onClick={async () => {
+                                    unlockAudioOnUserGesture();
                                     stopAllTtsPlayback();
-                                    const vp = getVoicePreset(ch.voicePresetId);
-                                    playTtsSegment(
-                                      `你好，我是${ch.name}，很高兴为你朗读。`,
-                                      vp,
-                                      ttsConfig,
-                                      ttsRate,
-                                      voices
-                                    );
+                                    setTestingCharName(ch.name);
+                                    try {
+                                      const vp = getVoicePreset(ch.voicePresetId);
+                                      await playTtsSegment(
+                                        `你好，我是${ch.name}，很高兴为你朗读。`,
+                                        vp,
+                                        ttsConfig,
+                                        ttsRate,
+                                        voices
+                                      );
+                                    } finally {
+                                      setTestingCharName(null);
+                                    }
                                   }}
                                   className="px-2 py-0.5 rounded-full border text-[10px] cursor-pointer"
                                   style={{ borderColor: theme.border }}
                                 >
-                                  {lang === 'zh' ? '试听' : 'Test'}
+                                  {testingCharName === ch.name ? (lang === 'zh' ? '合成中' : '...') : lang === 'zh' ? '试听' : 'Test'}
                                 </button>
                                 {ch.roleType !== 'narrator' && (
                                   <button
@@ -1700,7 +1758,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       className="px-2.5 py-1 rounded-full border opacity-70 hover:opacity-100 cursor-pointer"
                       style={{ borderColor: theme.border }}
                     >
-                      API Config
+                      {lang === 'zh' ? '配置密钥' : 'API Config'}
                     </button>
                   </div>
 
@@ -1857,10 +1915,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div className="w-px h-4 mx-1" style={{ backgroundColor: theme.border }} />
             <button
               onClick={() => setShowNoteInput(!showNoteInput)}
-              title="Add Note"
+              title={lang === 'zh' ? '添加笔记' : 'Add Note'}
               className="px-2 py-1 rounded text-[11px] hover:bg-black/10 cursor-pointer"
             >
-              Note
+              {lang === 'zh' ? '笔记' : 'Note'}
             </button>
             <button
               onClick={() => {
@@ -1945,12 +2003,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 autoFocus
                 value={noteDraft}
                 onChange={(e) => setNoteDraft(e.target.value)}
-                placeholder="Write a thought..."
+                placeholder={lang === 'zh' ? '写下你的想法...' : 'Write a thought...'}
                 className="flex-1 px-2 py-1 text-xs rounded border bg-transparent outline-none"
                 style={{ borderColor: theme.border }}
               />
               <button type="submit" className="px-2.5 py-1 rounded text-xs text-white cursor-pointer" style={{ backgroundColor: theme.accent }}>
-                Save
+                {lang === 'zh' ? '保存' : 'Save'}
               </button>
             </form>
           )}

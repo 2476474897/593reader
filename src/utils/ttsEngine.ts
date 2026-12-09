@@ -1,12 +1,21 @@
-import { EdgeTTS } from 'edge-tts-universal/browser';
 import { AIConfig, BookCharacterVoice, ChapterItem, TtsEngineConfig } from '../types';
 import { mobileAiChat } from './mobileStorage';
+import {
+  BundledNeuralModelId,
+  playBlobWithSharedAudio,
+  stopSharedAudio,
+  synthesizeOfflineNeuralWav,
+  unlockAudioOnUserGesture,
+} from './offlineNeuralTts';
 
 export interface VoicePreset {
   id: string;
   label: string;
   labelEn: string;
   roleType: BookCharacterVoice['roleType'];
+  neuralModelId: BundledNeuralModelId;
+  neuralPitchRatio: number;
+  expressiveness: number;
   pitch: number;
   edgePitch: string;
   rateFactor: number;
@@ -18,16 +27,37 @@ export interface VoicePreset {
   openaiVoice: string;
 }
 
-/** 12 Pure Standard Mandarin (zh-CN) Realistic Neural Voice Presets */
+/** 12 Built-in Offline VITS Neural Mandarin Voice Presets (powered by Chaowen + Huayan + Xiaoya neural models) */
 export const VOICE_PRESETS: VoicePreset[] = [
   {
     id: 'narrator_warm',
-    label: '旁白 · 云扬（专业沉稳普通话）',
-    labelEn: 'Narrator · Yunyang',
+    label: '女声旁白 · 华妍（温润自然普通话）',
+    labelEn: 'Narrator · Huayan',
     roleType: 'narrator',
+    neuralModelId: 'zh_CN-huayan-medium',
+    neuralPitchRatio: 1.0,
+    expressiveness: 1.05,
     pitch: 1.0,
     edgePitch: '+0Hz',
     rateFactor: 1.0,
+    lang: 'zh-CN',
+    azureVoice: 'zh-CN-XiaochenNeural',
+    volcVoice: 'BV700_V2_streaming',
+    aliyunVoice: 'zhifeng_emo',
+    pollyVoice: 'Zhiyu',
+    openaiVoice: 'nova',
+  },
+  {
+    id: 'female_narrator',
+    label: '男声旁白 · 朝文（沉稳书声普通话）',
+    labelEn: 'Male Narrator · Chaowen',
+    roleType: 'narrator',
+    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralPitchRatio: 0.97,
+    expressiveness: 1.02,
+    pitch: 0.96,
+    edgePitch: '+0Hz',
+    rateFactor: 0.98,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunyangNeural',
     volcVoice: 'BV700_V2_streaming',
@@ -37,12 +67,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'male_young',
-    label: '青年男声 · 云希（阳光磁性）',
-    labelEn: 'Young Male · Yunxi',
+    label: '青年男声 · 朝文（阳光清朗）',
+    labelEn: 'Young Male · Chaowen',
     roleType: 'male',
+    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralPitchRatio: 1.02,
+    expressiveness: 1.08,
     pitch: 0.96,
     edgePitch: '+0Hz',
-    rateFactor: 1.0,
+    rateFactor: 1.02,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunxiNeural',
     volcVoice: 'BV002_streaming',
@@ -52,12 +85,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'male_deep',
-    label: '大叔/硬汉 · 云健（低沉浑厚）',
-    labelEn: 'Deep Male · Yunjian',
+    label: '大叔/霸总 · 朝文深沉（低沉浑厚）',
+    labelEn: 'Deep Male · Chaowen Deep',
     roleType: 'deep_male',
+    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralPitchRatio: 0.89,
+    expressiveness: 1.02,
     pitch: 0.85,
     edgePitch: '-6Hz',
-    rateFactor: 0.96,
+    rateFactor: 0.95,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunjianNeural',
     volcVoice: 'BV051_streaming',
@@ -67,12 +103,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'male_boy',
-    label: '少年男声 · 云夏（清朗朝气）',
-    labelEn: 'Teen Boy · Yunxia',
+    label: '少年男声 · 朝文少年（清朗朝气）',
+    labelEn: 'Teen Boy · Chaowen Youth',
     roleType: 'boy',
+    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralPitchRatio: 1.11,
+    expressiveness: 1.12,
     pitch: 1.08,
     edgePitch: '+6Hz',
-    rateFactor: 1.04,
+    rateFactor: 1.05,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunxiaNeural',
     volcVoice: 'BV064_streaming',
@@ -82,9 +121,12 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_gentle',
-    label: '温柔女声 · 晓晓（自然情感女主）',
-    labelEn: 'Gentle Female · Xiaoxiao',
+    label: '温柔女声 · 华妍（知性情感女主）',
+    labelEn: 'Gentle Female · Huayan',
     roleType: 'female',
+    neuralModelId: 'zh_CN-huayan-medium',
+    neuralPitchRatio: 1.03,
+    expressiveness: 1.1,
     pitch: 1.04,
     edgePitch: '+0Hz',
     rateFactor: 1.0,
@@ -97,9 +139,12 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_mature',
-    label: '御姐女声 · 晓涵（知性干练）',
-    labelEn: 'Mature Female · Xiaohan',
+    label: '御姐女声 · 华妍清冷（知性干练）',
+    labelEn: 'Mature Female · Huayan Cool',
     roleType: 'mature_female',
+    neuralModelId: 'zh_CN-huayan-medium',
+    neuralPitchRatio: 0.94,
+    expressiveness: 1.04,
     pitch: 0.98,
     edgePitch: '-3Hz',
     rateFactor: 0.98,
@@ -112,12 +157,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_woman',
-    label: '热心妇女 · 晓墨（爽朗真实）',
-    labelEn: 'Middle-Aged Woman · Xiaomo',
+    label: '热心妇女 · 华妍爽朗（真实接地气）',
+    labelEn: 'Middle-Aged Woman',
     roleType: 'woman',
+    neuralModelId: 'zh_CN-huayan-medium',
+    neuralPitchRatio: 0.97,
+    expressiveness: 1.12,
     pitch: 1.0,
     edgePitch: '-2Hz',
-    rateFactor: 1.02,
+    rateFactor: 1.04,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaomoNeural',
     volcVoice: 'BV033_streaming',
@@ -127,12 +175,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'female_loli',
-    label: '甜美少女/萝莉 · 晓伊（软萌清脆）',
-    labelEn: 'Sweet Loli · Xiaoyi',
+    label: '甜美少女/萝莉 · 小雅（软萌清脆）',
+    labelEn: 'Sweet Girl / Loli · Xiaoya',
     roleType: 'loli',
+    neuralModelId: 'zh_CN-xiao_ya-medium',
+    neuralPitchRatio: 1.05,
+    expressiveness: 1.14,
     pitch: 1.18,
     edgePitch: '+10Hz',
-    rateFactor: 1.05,
+    rateFactor: 1.04,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaoyiNeural',
     volcVoice: 'BV061_streaming',
@@ -142,9 +193,12 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'child_cute',
-    label: '可爱小孩 · 晓双（童真活泼）',
-    labelEn: 'Cute Child · Xiaoshuang',
+    label: '可爱小孩 · 小雅童声（童真活泼）',
+    labelEn: 'Cute Child · Xiaoya Kid',
     roleType: 'child',
+    neuralModelId: 'zh_CN-xiao_ya-medium',
+    neuralPitchRatio: 1.16,
+    expressiveness: 1.16,
     pitch: 1.24,
     edgePitch: '+14Hz',
     rateFactor: 1.06,
@@ -157,12 +211,15 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'elder_grandpa',
-    label: '慈祥老爷爷 · 云泽（沧桑稳重）',
-    labelEn: 'Grandpa · Yunze',
+    label: '慈祥老爷爷 · 朝文老者（沧桑稳重）',
+    labelEn: 'Grandpa · Elder Male',
     roleType: 'elder_male',
+    neuralModelId: 'zh_CN-chaowen-medium',
+    neuralPitchRatio: 0.83,
+    expressiveness: 1.0,
     pitch: 0.78,
     edgePitch: '-12Hz',
-    rateFactor: 0.88,
+    rateFactor: 0.86,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunzeNeural',
     volcVoice: 'BV158_streaming',
@@ -172,33 +229,21 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'elder_grandma',
-    label: '和蔼老婆婆 · 晓睿（柔和舒缓）',
-    labelEn: 'Grandma · Xiaorui',
+    label: '和蔼老婆婆 · 华妍老妪（柔和舒缓）',
+    labelEn: 'Grandma · Elder Female',
     roleType: 'elder_female',
+    neuralModelId: 'zh_CN-huayan-medium',
+    neuralPitchRatio: 0.88,
+    expressiveness: 1.02,
     pitch: 0.9,
     edgePitch: '-8Hz',
-    rateFactor: 0.88,
+    rateFactor: 0.86,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaoruiNeural',
     volcVoice: 'BV157_streaming',
     aliyunVoice: 'aishuo',
     pollyVoice: 'Zhiyu',
     openaiVoice: 'alloy',
-  },
-  {
-    id: 'female_narrator',
-    label: '女声旁白 · 晓辰（温暖治愈）',
-    labelEn: 'Female Narrator · Xiaochen',
-    roleType: 'narrator',
-    pitch: 1.0,
-    edgePitch: '+0Hz',
-    rateFactor: 1.0,
-    lang: 'zh-CN',
-    azureVoice: 'zh-CN-XiaochenNeural',
-    volcVoice: 'BV001_streaming',
-    aliyunVoice: 'zhixiaoxia',
-    pollyVoice: 'Zhiyu',
-    openaiVoice: 'nova',
   },
 ];
 
@@ -730,33 +775,19 @@ export function pickStrictMandarinSystemVoice(voices: SpeechSynthesisVoice[]): S
   return preferred || cleanZhCn[0] || null;
 }
 
-let activeAudioEl: HTMLAudioElement | null = null;
-
 export function stopAllTtsPlayback() {
   window.speechSynthesis?.cancel();
-  if (activeAudioEl) {
-    activeAudioEl.pause();
-    activeAudioEl.src = '';
-    activeAudioEl = null;
-  }
+  stopSharedAudio();
 }
 
-function playAudioUrl(url: string): Promise<void> {
-  return new Promise((resolve) => {
-    const audio = new Audio(url);
-    activeAudioEl = audio;
-    audio.onended = () => resolve();
-    audio.onerror = () => resolve();
-    audio.play().catch(() => resolve());
-  });
-}
+export { unlockAudioOnUserGesture };
 
 /**
  * Synthesize & play a single segment using configured engine:
- * 1. edge_neural (FREE Microsoft Edge Realistic Mandarin Neural TTS — Xiaoxiao/Yunxi/Yunjian/Yunyang/Xiaoyi/Xiaoshuang/Yunze!)
+ * 1. offline_neural (Pre-bundled 3 HD VITS Mandarin Neural ONNX Models — Chaowen, Huayan, Xiaoya — 100% offline, zero OS robot voice!)
  * 2. azure (Official Azure Speech Neural REST API)
  * 3. openai_http (OpenAI / DeepSeek / Custom HTTP TTS)
- * 4. system (Strict zh-CN Standard Mandarin offline fallback — zero Cantonese/robot voices!)
+ * 4. system (Strict zh-CN Standard Mandarin offline fallback)
  */
 export async function playTtsSegment(
   text: string,
@@ -771,79 +802,66 @@ export async function playTtsSegment(
   const ratePct = Math.round((rateMultiplier * preset.rateFactor - 1) * 100);
   const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
 
-  // 1. Built-in Free Microsoft Edge Realistic Neural Mandarin TTS (Default!)
-  if (ttsConfig.provider === 'edge_neural' || !ttsConfig.provider) {
-    try {
-      const edge = new EdgeTTS(cleanText, preset.azureVoice, {
-        rate: rateStr,
-        pitch: preset.edgePitch,
-      });
-      const result = await edge.synthesize();
-      if (result?.audio && result.audio.size > 0) {
-        const url = URL.createObjectURL(result.audio);
-        await playAudioUrl(url);
-        URL.revokeObjectURL(url);
-        return;
-      }
-    } catch {
-      // Gracefully fall back to strict zh-CN system voice if offline or blocked
-    }
+  const effectiveProvider =
+    !ttsConfig.provider || (ttsConfig.provider as string) === 'edge_neural'
+      ? 'offline_neural'
+      : ttsConfig.provider;
+
+  // 1. Pre-bundled Offline VITS Neural Mandarin Models (Default!)
+  if (effectiveProvider === 'offline_neural') {
+    const wavBlob = await synthesizeOfflineNeuralWav({
+      text: cleanText,
+      modelId: preset.neuralModelId,
+      rateMultiplier: rateMultiplier * preset.rateFactor,
+      pitchRatio: preset.neuralPitchRatio,
+      expressiveness: preset.expressiveness,
+    });
+    await playBlobWithSharedAudio(wavBlob);
+    return;
   }
 
   // 2. Microsoft Azure Speech TTS
-  if (ttsConfig.provider === 'azure' && ttsConfig.apiKey && ttsConfig.region) {
-    try {
-      const ssml = `<speak version='1.0' xml:lang='zh-CN'><voice name='${preset.azureVoice}'><prosody rate='${rateStr}' pitch='${preset.edgePitch}'>${cleanText.replace(/[<>&]/g, '')}</prosody></voice></speak>`;
-      const res = await fetch(`https://${ttsConfig.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
-        method: 'POST',
-        headers: {
-          'Ocp-Apim-Subscription-Key': ttsConfig.apiKey,
-          'Content-Type': 'application/ssml+xml',
-          'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
-        },
-        body: ssml,
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        await playAudioUrl(url);
-        URL.revokeObjectURL(url);
-        return;
-      }
-    } catch {
-      // fallback
+  if (effectiveProvider === 'azure' && ttsConfig.apiKey && ttsConfig.region) {
+    const ssml = `<speak version='1.0' xml:lang='zh-CN'><voice name='${preset.azureVoice}'><prosody rate='${rateStr}' pitch='${preset.edgePitch}'>${cleanText.replace(/[<>&]/g, '')}</prosody></voice></speak>`;
+    const res = await fetch(`https://${ttsConfig.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+      method: 'POST',
+      headers: {
+        'Ocp-Apim-Subscription-Key': ttsConfig.apiKey,
+        'Content-Type': 'application/ssml+xml',
+        'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+      },
+      body: ssml,
+    });
+    if (res.ok) {
+      const blob = await res.blob();
+      await playBlobWithSharedAudio(blob);
+      return;
     }
   }
 
   // 3. OpenAI / DeepSeek / Custom HTTP TTS
-  if (ttsConfig.provider === 'openai_http' && ttsConfig.apiKey && ttsConfig.endpoint) {
-    try {
-      const res = await fetch(ttsConfig.endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${ttsConfig.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: ttsConfig.model || 'tts-1',
-          input: cleanText,
-          voice: preset.openaiVoice,
-          speed: Math.max(0.5, Math.min(2.0, rateMultiplier * preset.rateFactor)),
-        }),
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        await playAudioUrl(url);
-        URL.revokeObjectURL(url);
-        return;
-      }
-    } catch {
-      // fallback
+  if (effectiveProvider === 'openai_http' && ttsConfig.apiKey && ttsConfig.endpoint) {
+    const res = await fetch(ttsConfig.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ttsConfig.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: ttsConfig.model || 'tts-1',
+        input: cleanText,
+        voice: preset.openaiVoice,
+        speed: Math.max(0.5, Math.min(2.0, rateMultiplier * preset.rateFactor)),
+      }),
+    });
+    if (res.ok) {
+      const blob = await res.blob();
+      await playBlobWithSharedAudio(blob);
+      return;
     }
   }
 
-  // 4. Strict zh-CN Standard Mandarin Offline Fallback (never Cantonese / never novelty robot)
+  // 4. Strict zh-CN Standard Mandarin System Fallback (only if explicitly selected)
   await new Promise<void>((resolve) => {
     if (!window.speechSynthesis) {
       resolve();

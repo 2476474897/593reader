@@ -44,7 +44,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Header */}
       <div className="flex items-end justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-[var(--brand)] mb-1">REEDEN DESKTOP</p>
+          <p className="text-xs font-semibold uppercase tracking-widest text-[var(--brand)] mb-1">
+            {lang === 'zh' ? '阅读概览' : 'REEDEN'}
+          </p>
           <h1 className="font-editorial text-3xl font-semibold tracking-tight">
             {lang === 'zh' ? '今日阅读' : 'Reading Today'}
           </h1>

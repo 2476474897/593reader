@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Home,
   BarChart3,
-  Globe,
+  User,
   Library,
   BookMarked,
   BookOpen,
@@ -24,10 +24,28 @@ import { BookItem, Language } from '../types';
 import { t } from '../utils/i18n';
 import { ReedenLogo } from './ReedenLogo';
 
+export type MeSubPage =
+  | 'hub'
+  | 'sync'
+  | 'notes'
+  | 'categories'
+  | 'tags'
+  | 'vocab'
+  | 'private'
+  | 'ai'
+  | 'ai_doc'
+  | 'tts'
+  | 'tts_doc'
+  | 'goals'
+  | 'mcp'
+  | 'appearance'
+  | 'themes'
+  | 'fonts';
+
 export type NavDestination =
   | { type: 'home' }
   | { type: 'statistics' }
-  | { type: 'online' }
+  | { type: 'me'; subPage?: MeSubPage }
   | { type: 'library'; filter: 'all' | 'shelved' | 'unread' | 'reading' | 'to_read' | 'finished' | 'private' }
   | { type: 'tag'; tag: string }
   | { type: 'category'; category: string };
@@ -117,10 +135,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {t('statistics', lang)}
             </span>
           </button>
-          <button onClick={() => onSelectNav({ type: 'online' })} className={itemClass(isNavActive({ type: 'online' }))}>
+          <button
+            onClick={() => onSelectNav({ type: 'me', subPage: 'hub' })}
+            className={itemClass(nav.type === 'me')}
+          >
             <span className="flex items-center gap-2.5">
-              <Globe size={15} />
-              {lang === 'zh' ? '在线书库' : 'Online'}
+              <User size={15} />
+              {lang === 'zh' ? '我的与设置' : 'Me & Settings'}
             </span>
           </button>
         </div>
@@ -215,7 +236,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setCreatingTag(false);
                       setInputVal('');
                     }}
-                    placeholder="Tag name..."
+                    placeholder={lang === 'zh' ? '输入标签名...' : 'Tag name...'}
                     className="w-full px-2 py-1 text-xs rounded border border-[var(--border)] bg-[var(--surface)] outline-none"
                   />
                 </form>
@@ -282,7 +303,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setCreatingCat(false);
                       setInputVal('');
                     }}
-                    placeholder="Category name..."
+                    placeholder={lang === 'zh' ? '输入分类名...' : 'Category name...'}
                     className="w-full px-2 py-1 text-xs rounded border border-[var(--border)] bg-[var(--surface)] outline-none"
                   />
                 </form>

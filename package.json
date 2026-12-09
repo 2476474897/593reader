@@ -7,7 +7,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
-    "build:web": "vite build",
+    "build:web": "node scripts/fetch-neural-voices.mjs && vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:web && npm run build:electron",
     "package:mac": "npm run build && electron-builder --mac --arm64",
@@ -21,6 +21,8 @@
     "@capacitor/core": "^7.2.0",
     "@capacitor/filesystem": "^7.1.2",
     "@capacitor/ios": "^7.2.0",
+    "@diffusionstudio/piper-wasm": "^1.0.0",
+    "@mintplex-labs/piper-tts-web": "^1.0.5",
     "edge-tts-universal": "^1.4.0",
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",

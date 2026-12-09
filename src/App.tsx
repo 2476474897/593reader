@@ -14,14 +14,14 @@ import {
 } from './types';
 import { createDefaultState } from './data/sampleBooks';
 import { parseBookBuffer } from './engines/bookParser';
-import { NavDestination, Sidebar } from './components/Sidebar';
+import { MeSubPage, NavDestination, Sidebar } from './components/Sidebar';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { HomeView } from './components/HomeView';
 import { BookshelfView } from './components/BookshelfView';
-import { OnlineLibraryView } from './components/OnlineLibraryView';
 import { StatisticsView } from './components/StatisticsView';
-import { SettingsModal } from './components/SettingsModal';
+import { MeView } from './components/MeView';
 import { ReaderView } from './components/reader/ReaderView';
+import { useEdgeSwipeBack } from './utils/useEdgeSwipeBack';
 import {
   deleteBookBinaryIdb,
   loadLocalState,
@@ -33,13 +33,35 @@ export function App() {
   const [state, setState] = useState<LibraryState>(() => createDefaultState());
   const [loaded, setLoaded] = useState(false);
   const [nav, setNav] = useState<NavDestination>({ type: 'library', filter: 'all' });
+  const [navHistory, setNavHistory] = useState<NavDestination[]>([]);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'sync' | 'ai' | 'tts' | 'mcp' | 'opds' | null>(null);
   const [customFonts, setCustomFonts] = useState<CustomFont[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const handledUrlsRef = useRef<Set<string>>(new Set());
+
+  const navigateTo = (next: NavDestination) => {
+    setNav((cur) => {
+      if (JSON.stringify(cur) !== JSON.stringify(next)) {
+        setNavHistory((h) => [...h.slice(-15), cur]);
+      }
+      return next;
+    });
+  };
+
+  // Global left-edge swipe-right back across top-level views when Reader & Me sub-pages aren't handling it
+  useEdgeSwipeBack(
+    !activeBookId && !(nav.type === 'me' && nav.subPage && nav.subPage !== 'hub') && navHistory.length > 0,
+    () => {
+      setNavHistory((h) => {
+        if (h.length === 0) return h;
+        const prev = h[h.length - 1];
+        setNav(prev);
+        return h.slice(0, -1);
+      });
+    }
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -379,8 +401,14 @@ export function App() {
       }
       if (nav.filter === 'all') return { shelfTitle: lang === 'zh' ? '全部书籍' : 'Bookshelf', shelfBooks: publicBooks, isPrivateView: false };
       if (nav.filter === 'shelved') return { shelfTitle: lang === 'zh' ? '书架' : 'Shelved', shelfBooks: publicBooks.filter((b) => b.shelved), isPrivateView: false };
+      const statusMap: Record<string, string> = {
+        unread: lang === 'zh' ? '未读' : 'Unread',
+        reading: lang === 'zh' ? '在读' : 'Reading',
+        to_read: lang === 'zh' ? '想读' : 'To Read',
+        finished: lang === 'zh' ? '已读完' : 'Finished',
+      };
       return {
-        shelfTitle: nav.filter.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+        shelfTitle: statusMap[nav.filter] || nav.filter,
         shelfBooks: publicBooks.filter((b) => b.status === nav.filter),
         isPrivateView: false,
       };
@@ -394,7 +422,7 @@ export function App() {
     <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
       <Sidebar
         nav={nav}
-        onSelectNav={setNav}
+        onSelectNav={navigateTo}
         books={state.books}
         tags={state.tags}
         categories={state.categories}
@@ -405,7 +433,7 @@ export function App() {
         onAddCategory={(cat) =>
           setState((prev) => ({ ...prev, categories: prev.categories.includes(cat) ? prev.categories : [...prev.categories, cat] }))
         }
-        onOpenSettings={() => setSettingsTab('general')}
+        onOpenSettings={() => navigateTo({ type: 'me', subPage: 'hub' })}
       />
 
       <input
@@ -445,11 +473,87 @@ export function App() {
           <StatisticsView books={state.books} sessions={state.readingSessions} lang={lang} />
         )}
 
-        {nav.type === 'online' && (
-          <OnlineLibraryView
-            lang={lang}
-            onDownloadBook={handleDownloadOpdsBook}
-            onOpenOpdsSettings={() => setSettingsTab('opds')}
+        {nav.type === 'me' && (
+          <MeView
+            subPage={nav.subPage || 'hub'}
+            onChangeSubPage={(subPage: MeSubPage) => setNav({ type: 'me', subPage })}
+            fullState={state}
+            customFonts={customFonts}
+            onUpdateAppSettings={handleUpdateAppSettings}
+            onUpdateReaderSettings={handleUpdateReaderSettings}
+            onAddCategory={(cat) =>
+              setState((prev) => ({
+                ...prev,
+                categories: prev.categories.includes(cat) ? prev.categories : [...prev.categories, cat],
+              }))
+            }
+            onRenameCategory={(oldName, newName) =>
+              setState((prev) => ({
+                ...prev,
+                categories: prev.categories.map((c) => (c === oldName ? newName : c)),
+                books: prev.books.map((b) => (b.category === oldName ? { ...b, category: newName } : b)),
+              }))
+            }
+            onDeleteCategory={(name) =>
+              setState((prev) => ({
+                ...prev,
+                categories: prev.categories.filter((c) => c !== name),
+                books: prev.books.map((b) => (b.category === name ? { ...b, category: '' } : b)),
+              }))
+            }
+            onAddTag={(tg) =>
+              setState((prev) => ({ ...prev, tags: prev.tags.includes(tg) ? prev.tags : [...prev.tags, tg] }))
+            }
+            onRenameTag={(oldName, newName) =>
+              setState((prev) => ({
+                ...prev,
+                tags: prev.tags.map((t) => (t === oldName ? newName : t)),
+                books: prev.books.map((b) => ({
+                  ...b,
+                  tags: b.tags.map((t) => (t === oldName ? newName : t)),
+                })),
+              }))
+            }
+            onDeleteTag={(name) =>
+              setState((prev) => ({
+                ...prev,
+                tags: prev.tags.filter((t) => t !== name),
+                books: prev.books.map((b) => ({ ...b, tags: b.tags.filter((t) => t !== name) })),
+              }))
+            }
+            onDeleteAnnotation={(id) =>
+              setState((prev) => ({ ...prev, annotations: prev.annotations.filter((a) => a.id !== id) }))
+            }
+            onDeleteVocab={(id) =>
+              setState((prev) => ({ ...prev, vocabulary: prev.vocabulary.filter((v) => v.id !== id) }))
+            }
+            onImportFonts={async () => {
+              const added = await window.reedenAPI?.openFontDialog();
+              if (added && added.length > 0) setCustomFonts((prev) => [...prev, ...added]);
+            }}
+            onMergeSyncedState={(remote) => {
+              setState((prev) => ({
+                ...prev,
+                ...remote,
+                books: remote.books || prev.books,
+                tags: remote.tags || prev.tags,
+                categories: remote.categories || prev.categories,
+                annotations: remote.annotations || prev.annotations,
+                bookmarks: remote.bookmarks || prev.bookmarks,
+                replaceRules: remote.replaceRules || prev.replaceRules,
+                highlightRules: remote.highlightRules || prev.highlightRules,
+                readingSessions: remote.readingSessions || prev.readingSessions,
+                readerSettings: { ...prev.readerSettings, ...(remote.readerSettings || {}) },
+                appSettings: {
+                  ...prev.appSettings,
+                  ...(remote.appSettings || {}),
+                  ai: { ...prev.appSettings.ai, ...(remote.appSettings?.ai || {}) },
+                  tts: { ...prev.appSettings.tts!, ...(remote.appSettings?.tts || {}) },
+                  sync: { ...prev.appSettings.sync, ...(remote.appSettings?.sync || {}) },
+                },
+              }));
+            }}
+            onOpenPrivateShelf={() => navigateTo({ type: 'library', filter: 'private' })}
           />
         )}
 
@@ -471,17 +575,12 @@ export function App() {
             onDeleteBooks={handleDeleteBooks}
             onImportBooks={handleImportBooks}
             onScanFolder={handleScanFolder}
-            onOpenOpds={() => setSettingsTab('opds')}
+            onOpenCategoryManager={() => navigateTo({ type: 'me', subPage: 'categories' })}
           />
         )}
       </main>
 
-      <MobileBottomBar
-        nav={nav}
-        lang={lang}
-        onSelectNav={setNav}
-        onOpenSettings={() => setSettingsTab('general')}
-      />
+      <MobileBottomBar nav={nav} lang={lang} onSelectNav={navigateTo} />
 
       {/* Fullscreen Reader Overlay */}
       {activeBook && (
@@ -491,7 +590,7 @@ export function App() {
           aiConfig={state.appSettings.ai}
           ttsConfig={
             state.appSettings.tts || {
-              provider: 'edge_neural',
+              provider: 'offline_neural',
               apiKey: '',
               region: 'eastasia',
               defaultVoiceId: 'narrator_warm',
@@ -512,53 +611,15 @@ export function App() {
           onUpdateReplaceRules={(rules) => setState((prev) => ({ ...prev, replaceRules: rules }))}
           onUpdateHighlightRules={(rules) => setState((prev) => ({ ...prev, highlightRules: rules }))}
           onRecordSession={handleRecordSession}
-          onOpenAISettings={() => setSettingsTab('ai')}
-          onOpenTtsSettings={() => setSettingsTab('tts')}
+          onOpenAISettings={() => {
+            setActiveBookId(null);
+            navigateTo({ type: 'me', subPage: 'ai' });
+          }}
+          onOpenTtsSettings={() => {
+            setActiveBookId(null);
+            navigateTo({ type: 'me', subPage: 'tts' });
+          }}
           onClose={() => setActiveBookId(null)}
-        />
-      )}
-
-      {/* Settings / Sync / AI / MCP / OPDS Modal */}
-      {settingsTab && (
-        <SettingsModal
-          initialTab={settingsTab}
-          appSettings={state.appSettings}
-          customFonts={customFonts}
-          fullState={state}
-          onUpdateAppSettings={handleUpdateAppSettings}
-          onImportFonts={async () => {
-            const added = await window.reedenAPI?.openFontDialog();
-            if (added && added.length > 0) setCustomFonts((prev) => [...prev, ...added]);
-          }}
-          onMergeSyncedState={(remote) => {
-            setState((prev) => ({
-              ...prev,
-              ...remote,
-              books: remote.books || prev.books,
-              tags: remote.tags || prev.tags,
-              categories: remote.categories || prev.categories,
-              annotations: remote.annotations || prev.annotations,
-              bookmarks: remote.bookmarks || prev.bookmarks,
-              replaceRules: remote.replaceRules || prev.replaceRules,
-              highlightRules: remote.highlightRules || prev.highlightRules,
-              readingSessions: remote.readingSessions || prev.readingSessions,
-              readerSettings: { ...prev.readerSettings, ...(remote.readerSettings || {}) },
-              appSettings: {
-                ...prev.appSettings,
-                ...(remote.appSettings || {}),
-                ai: { ...prev.appSettings.ai, ...(remote.appSettings?.ai || {}) },
-                sync: { ...prev.appSettings.sync, ...(remote.appSettings?.sync || {}) },
-              },
-            }));
-          }}
-          onDownloadOpdsBook={async (url, title) => {
-            const ok = await handleDownloadOpdsBook(url, title, 'epub');
-            if (ok) {
-              setSettingsTab(null);
-              setNav({ type: 'library', filter: 'all' });
-            }
-          }}
-          onClose={() => setSettingsTab(null)}
         />
       )}
     </div>

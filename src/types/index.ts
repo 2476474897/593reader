@@ -62,6 +62,7 @@ export interface BookItem {
   status: BookStatus;
   shelved: boolean;
   isPrivate: boolean;
+  isPinned?: boolean;
   tags: string[];
   category: string;
   series?: string;
@@ -176,7 +177,7 @@ export interface ReaderSettings {
   comicSpread: boolean;
 }
 
-export type TtsEngineProvider = 'edge_neural' | 'system' | 'azure' | 'aliyun' | 'aws_polly' | 'volcengine' | 'openai_http';
+export type TtsEngineProvider = 'offline_neural' | 'azure' | 'aliyun' | 'aws_polly' | 'volcengine' | 'openai_http' | 'system';
 
 export interface TtsEngineConfig {
   provider: TtsEngineProvider;
