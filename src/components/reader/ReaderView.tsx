@@ -140,6 +140,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // TTS state (Multi-Role Character Audiobook)
   const [ttsPlaying, setTtsPlaying] = useState(false);
+  const [ttsPaused, setTtsPaused] = useState(Boolean(book.ttsResume));
+  const [ttsBarVisible, setTtsBarVisible] = useState(Boolean(book.ttsResume));
   const [ttsRate, setTtsRate] = useState(1.0);
   const [ttsPresetId, setTtsPresetId] = useState(ttsConfig.defaultVoiceId || 'narrator_warm');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -152,6 +154,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [testingCharName, setTestingCharName] = useState<string | null>(null);
   const [newCharName, setNewCharName] = useState('');
   const ttsAbortRef = useRef(false);
+  const ttsSessionIdRef = useRef(0);
+  const ttsRateRef = useRef(ttsRate);
+  const ttsResumeRef = useRef(book.ttsResume);
+
+  useEffect(() => {
+    ttsRateRef.current = ttsRate;
+  }, [ttsRate]);
+
+  useEffect(() => {
+    if (book.ttsResume) ttsResumeRef.current = book.ttsResume;
+  }, [book.ttsResume]);
 
   // Left-edge swipe-right back inside Reader: closes drawer or exits back to Bookshelf!
   useEdgeSwipeBack(true, () => {
@@ -631,84 +644,249 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const runTtsSegments = async (segments: TtsSegment[]) => {
+  const persistTtsResume = (chIdx: number, segIdx: number, segText?: string) => {
+    const nextResume = {
+      chapterIndex: chIdx,
+      segmentIndex: segIdx,
+      segmentText: segText?.slice(0, 30),
+      updatedAt: Date.now(),
+    };
+    ttsResumeRef.current = nextResume;
+    onUpdateBook(book.id, { ttsResume: nextResume });
+  };
+
+  // Pre-compute multi-role segments for the current chapter so pre-warming & silent pre-synthesis run ahead of playback
+  const currentChapterSegments = useMemo(() => {
+    const text = currentChapter?.plainText || '';
+    if (!text) return [];
+    return segmentChapterForMultiRole(
+      text,
+      charVoices,
+      ttsPresetId,
+      ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
+    );
+  }, [currentChapter?.plainText, charVoices, ttsPresetId, ttsConfig.multiRoleEnabled]);
+
+  // Silent background pre-analysis, model prewarm & first-2-segments pre-synthesis BEFORE the user hits play
+  useEffect(() => {
+    if (loading || pdfBuffer || comicPages || ttsPlaying || currentChapterSegments.length === 0) return;
+    if (ttsConfig.provider && ttsConfig.provider !== 'offline_neural' && (ttsConfig.provider as string) !== 'edge_neural') {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      const resume = ttsResumeRef.current;
+      const startIdx =
+        resume && resume.chapterIndex === chapterIdx
+          ? Math.max(0, Math.min(currentChapterSegments.length - 1, resume.segmentIndex))
+          : 0;
+      const upcoming = currentChapterSegments.slice(startIdx, startIdx + 10);
+      prewarmTtsModelsForSegments(upcoming);
+
+      for (let offset = 0; offset < 2; offset++) {
+        if (cancelled) break;
+        const seg = currentChapterSegments[startIdx + offset];
+        if (!seg || !seg.text.trim()) continue;
+        const preset = getVoicePreset(seg.voicePresetId);
+        await prepareTtsSegmentAudio(
+          seg.text,
+          preset,
+          ttsConfig,
+          ttsRateRef.current,
+          seg.speaker !== '旁白'
+        ).catch(() => null);
+      }
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [loading, pdfBuffer, comicPages, ttsPlaying, chapterIdx, currentChapterSegments, ttsConfig]);
+
+  const runTtsSegments = async (
+    segments: TtsSegment[],
+    options?: { chapterIndex?: number; startOffset?: number; persistResume?: boolean; autoContinueNext?: boolean }
+  ) => {
+    const sessionId = ++ttsSessionIdRef.current;
     ttsAbortRef.current = false;
     setTtsPlaying(true);
+    setTtsPaused(false);
+    setTtsBarVisible(true);
 
-    // Prewarm upcoming neural models immediately so character voice switches are instant
+    const playChapterIdx = options?.chapterIndex ?? chapterIdx;
+    const startOffset = options?.startOffset ?? 0;
+    const shouldPersist = options?.persistResume !== false;
+
     prewarmTtsModelsForSegments(segments);
 
     const prefetchMap = new Map<number, Promise<Blob | null>>();
+    let scheduledRate = ttsRateRef.current;
+
     const schedulePrefetch = (idx: number) => {
-      if (idx < 0 || idx >= segments.length || prefetchMap.has(idx) || ttsAbortRef.current) return;
+      if (
+        idx < 0 ||
+        idx >= segments.length ||
+        prefetchMap.has(idx) ||
+        ttsAbortRef.current ||
+        sessionId !== ttsSessionIdRef.current
+      ) {
+        return;
+      }
       const seg = segments[idx];
       if (!seg.text.trim()) return;
       const preset = getVoicePreset(seg.voicePresetId);
       prefetchMap.set(
         idx,
-        prepareTtsSegmentAudio(seg.text, preset, ttsConfig, ttsRate).catch(() => null)
+        prepareTtsSegmentAudio(
+          seg.text,
+          preset,
+          ttsConfig,
+          ttsRateRef.current,
+          seg.speaker !== '旁白'
+        ).catch(() => null)
       );
     };
 
     for (let i = 0; i < segments.length; i++) {
-      if (ttsAbortRef.current) break;
+      if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
       const seg = segments[i];
       if (!seg.text.trim()) continue;
+
+      if (scheduledRate !== ttsRateRef.current) {
+        prefetchMap.clear();
+        scheduledRate = ttsRateRef.current;
+      }
+
+      const absSegIdx = startOffset + i;
+      if (shouldPersist) {
+        persistTtsResume(playChapterIdx, absSegIdx, seg.text);
+      }
 
       const preset = getVoicePreset(seg.voicePresetId);
       setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
 
-      // Pipeline: ensure current + next 2 segments are synthesizing in background while current plays
+      // Pipeline: pre-synthesize next 4 segments ahead in background so speaker switches never stall
       schedulePrefetch(i);
       schedulePrefetch(i + 1);
       schedulePrefetch(i + 2);
+      schedulePrefetch(i + 3);
+      schedulePrefetch(i + 4);
 
       const preparedBlob = await prefetchMap.get(i)!;
       prefetchMap.delete(i);
-      if (ttsAbortRef.current) break;
+      if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
 
       if (preparedBlob) {
         await playPreparedTtsBlob(preparedBlob);
       } else {
-        await playTtsSegment(seg.text, preset, ttsConfig, ttsRate, voices);
+        await playTtsSegment(seg.text, preset, ttsConfig, ttsRateRef.current, voices);
       }
     }
 
     prefetchMap.clear();
-    if (!ttsAbortRef.current) {
+    if (!ttsAbortRef.current && sessionId === ttsSessionIdRef.current) {
+      if (options?.autoContinueNext && playChapterIdx + 1 < chapters.length) {
+        const nextChapIdx = playChapterIdx + 1;
+        const nextText = chapters[nextChapIdx]?.plainText || '';
+        if (nextText) {
+          goToChapter(nextChapIdx);
+          const nextSegs = segmentChapterForMultiRole(
+            nextText,
+            charVoices,
+            ttsPresetId,
+            ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
+          );
+          if (nextSegs.length > 0) {
+            await runTtsSegments(nextSegs, {
+              chapterIndex: nextChapIdx,
+              startOffset: 0,
+              persistResume: true,
+              autoContinueNext: true,
+            });
+            return;
+          }
+        }
+      }
       setTtsPlaying(false);
+      setTtsPaused(false);
       setCurrentSpeakerLabel('');
     }
   };
 
-  // Start / Stop Multi-Role TTS for current chapter
-  const toggleTts = async () => {
-    if (ttsPlaying) {
-      ttsAbortRef.current = true;
-      stopAllTtsPlayback();
-      setTtsPlaying(false);
-      setCurrentSpeakerLabel('');
-      return;
-    }
+  const pauseTtsPlayback = () => {
+    ttsSessionIdRef.current += 1;
+    ttsAbortRef.current = true;
+    stopAllTtsPlayback();
+    setTtsPlaying(false);
+    setTtsPaused(true);
+    setTtsBarVisible(true);
+  };
+
+  const stopAndHideTtsBar = () => {
+    ttsSessionIdRef.current += 1;
+    ttsAbortRef.current = true;
+    stopAllTtsPlayback();
+    setTtsPlaying(false);
+    setTtsPaused(false);
+    setTtsBarVisible(false);
+    setCurrentSpeakerLabel('');
+  };
+
+  const startTtsAt = async (targetChapIdx: number, targetSegIdx: number) => {
     unlockAudioOnUserGesture();
-    const text = currentChapter?.plainText || '';
+    ttsSessionIdRef.current += 1;
+    ttsAbortRef.current = true;
+    stopAllTtsPlayback();
+    await new Promise((r) => window.setTimeout(r, 25));
+
+    const clampedChap = Math.max(0, Math.min(chapters.length - 1, targetChapIdx));
+    if (clampedChap !== chapterIdx) {
+      goToChapter(clampedChap);
+    }
+    const text = chapters[clampedChap]?.plainText || '';
     if (!text) return;
 
-    const segments = segmentChapterForMultiRole(
-      text.slice(0, 18000),
+    const allSegs = segmentChapterForMultiRole(
+      text,
       charVoices,
       ttsPresetId,
       ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
     );
-    await runTtsSegments(segments);
+    if (allSegs.length === 0) return;
+
+    const safeSegIdx = Math.max(0, Math.min(allSegs.length - 1, targetSegIdx));
+    await runTtsSegments(allSegs.slice(safeSegIdx), {
+      chapterIndex: clampedChap,
+      startOffset: safeSegIdx,
+      persistResume: true,
+      autoContinueNext: true,
+    });
   };
 
-  // Read ONLY the selected text using multi-role / narrator voice
+  // Start / Pause / Resume Multi-Role TTS (resumes from saved book.ttsResume if present!)
+  const toggleTts = async () => {
+    if (ttsPlaying) {
+      pauseTtsPlayback();
+      return;
+    }
+    const resume = ttsResumeRef.current;
+    if (resume && resume.chapterIndex >= 0 && resume.chapterIndex < chapters.length) {
+      await startTtsAt(resume.chapterIndex, resume.segmentIndex);
+    } else {
+      await startTtsAt(chapterIdx, 0);
+    }
+  };
+
+  // Read ONLY the selected text (does NOT overwrite saved chapter resume position)
   const playSelectedText = async (selectedText: string) => {
     unlockAudioOnUserGesture();
+    ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
     stopAllTtsPlayback();
-    await new Promise((r) => window.setTimeout(r, 30));
+    await new Promise((r) => window.setTimeout(r, 25));
 
     const segments = segmentChapterForMultiRole(
       selectedText,
@@ -716,15 +894,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       ttsPresetId,
       ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
     );
-    await runTtsSegments(segments);
+    await runTtsSegments(segments, {
+      persistResume: false,
+      autoContinueNext: false,
+    });
   };
 
-  // "从此听": segment full chapter for accurate speaker context, locate selected passage, and read continuously from here!
+  // "从此听": segment full chapter for accurate speaker context, update saved ttsResume & read continuously from here!
   const startTtsFromSelection = async (selectedText: string) => {
     unlockAudioOnUserGesture();
+    ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
     stopAllTtsPlayback();
-    await new Promise((r) => window.setTimeout(r, 30));
+    await new Promise((r) => window.setTimeout(r, 25));
 
     const chapterText = currentChapter?.plainText || '';
     if (!chapterText) return;
@@ -761,7 +943,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
     if (startIdx < 0) startIdx = 0;
 
-    await runTtsSegments(allSegments.slice(startIdx));
+    persistTtsResume(chapterIdx, startIdx, allSegments[startIdx]?.text);
+    await runTtsSegments(allSegments.slice(startIdx), {
+      chapterIndex: chapterIdx,
+      startOffset: startIdx,
+      persistResume: true,
+      autoContinueNext: true,
+    });
   };
 
   // Add selected text as a book character with smart role/voice inference and open TTS character sheet
@@ -1632,7 +1820,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       style={{ backgroundColor: theme.accent }}
                     >
                       {ttsPlaying ? <Pause size={14} /> : <Play size={14} />}
-                      {ttsPlaying ? (lang === 'zh' ? '停止朗读' : 'Stop') : lang === 'zh' ? '开始朗读本章' : 'Read Aloud'}
+                      {ttsPlaying
+                        ? lang === 'zh'
+                          ? '暂停朗读'
+                          : 'Pause'
+                        : ttsResumeRef.current
+                        ? lang === 'zh'
+                          ? `继续上次朗读 (第${ttsResumeRef.current.chapterIndex + 1}章)`
+                          : `Resume (Ch ${ttsResumeRef.current.chapterIndex + 1})`
+                        : lang === 'zh'
+                        ? '开始朗读本章'
+                        : 'Read Aloud'}
                     </button>
                     <button
                       onClick={onOpenTtsSettings}
@@ -1642,6 +1840,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       {lang === 'zh' ? '引擎设置' : 'Engines'}
                     </button>
                   </div>
+
+                  {!ttsPlaying && ttsResumeRef.current && (
+                    <button
+                      onClick={() => startTtsAt(chapterIdx, 0)}
+                      className="w-full py-1.5 rounded-lg border text-[11px] opacity-80 hover:opacity-100 cursor-pointer"
+                      style={{ borderColor: theme.border }}
+                    >
+                      {lang === 'zh' ? `改为从当前章（第${chapterIdx + 1}章）开头朗读` : `Read Current Chapter (${chapterIdx + 1}) From Start`}
+                    </button>
+                  )}
 
                   {/* Default Voice Preset Selector */}
                   <div>
@@ -1666,13 +1874,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     <div>
                       <label className="flex justify-between opacity-70 mb-1">
                         <span>{lang === 'zh' ? '语速' : 'Speed'}</span>
-                        <span>{ttsRate.toFixed(1)}x</span>
+                        <span>{ttsRate.toFixed(2)}x</span>
                       </label>
                       <input
                         type="range"
-                        min={0.6}
+                        min={0.5}
                         max={2.0}
-                        step={0.1}
+                        step={0.05}
                         value={ttsRate}
                         onChange={(e) => setTtsRate(Number(e.target.value))}
                         className="w-full accent-[#B14530]"
@@ -2034,6 +2242,99 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </aside>
         )}
       </div>
+
+      {/* Persistent Bottom Audiobook Mini-Player Bar */}
+      {!pdfBuffer && !comicPages && (ttsPlaying || ttsPaused || ttsBarVisible) && (
+        <div
+          className="px-3 md:px-6 py-2 border-t flex items-center justify-between gap-2 text-xs shrink-0 z-30"
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+          }}
+        >
+          <button
+            onClick={() => setDrawer('tts')}
+            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+          >
+            <span
+              className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+              style={{ backgroundColor: `${theme.accent}18`, color: theme.accent }}
+            >
+              <Headphones size={13} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold truncate text-[11px]">
+                {currentSpeakerLabel ||
+                  (ttsResumeRef.current
+                    ? lang === 'zh'
+                      ? `上次听到：第${ttsResumeRef.current.chapterIndex + 1}章`
+                      : `Resume: Ch ${ttsResumeRef.current.chapterIndex + 1}`
+                    : lang === 'zh'
+                    ? '听书朗读已就绪'
+                    : 'Audiobook Ready')}
+              </div>
+              {ttsResumeRef.current?.segmentText && (
+                <div className="text-[10px] opacity-60 truncate">{ttsResumeRef.current.segmentText}</div>
+              )}
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              title={lang === 'zh' ? '朗读上一章' : 'Previous Chapter'}
+              disabled={(ttsResumeRef.current?.chapterIndex ?? chapterIdx) <= 0}
+              onClick={() => {
+                const baseChap = ttsResumeRef.current?.chapterIndex ?? chapterIdx;
+                startTtsAt(Math.max(0, baseChap - 1), 0);
+              }}
+              className="p-1.5 rounded-lg border hover:bg-black/8 disabled:opacity-30 cursor-pointer"
+              style={{ borderColor: theme.border }}
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <button
+              title={ttsPlaying ? (lang === 'zh' ? '暂停' : 'Pause') : lang === 'zh' ? '播放/继续' : 'Play/Resume'}
+              onClick={toggleTts}
+              className="w-8 h-8 rounded-full text-white flex items-center justify-center cursor-pointer shadow-xs"
+              style={{ backgroundColor: theme.accent }}
+            >
+              {ttsPlaying ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
+            </button>
+            <button
+              title={lang === 'zh' ? '朗读下一章' : 'Next Chapter'}
+              disabled={(ttsResumeRef.current?.chapterIndex ?? chapterIdx) >= chapters.length - 1}
+              onClick={() => {
+                const baseChap = ttsResumeRef.current?.chapterIndex ?? chapterIdx;
+                startTtsAt(Math.min(chapters.length - 1, baseChap + 1), 0);
+              }}
+              className="p-1.5 rounded-lg border hover:bg-black/8 disabled:opacity-30 cursor-pointer"
+              style={{ borderColor: theme.border }}
+            >
+              <ChevronRight size={14} />
+            </button>
+            <button
+              title={lang === 'zh' ? '切换语速' : 'Cycle Speed'}
+              onClick={() => {
+                const presets = [0.6, 0.75, 0.85, 1.0, 1.25, 1.5];
+                const idx = presets.findIndex((p) => Math.abs(p - ttsRate) < 0.05);
+                const nextRate = presets[(idx + 1) % presets.length];
+                setTtsRate(nextRate);
+              }}
+              className="px-2 py-1 rounded-lg border text-[11px] font-semibold tabular-nums cursor-pointer hover:bg-black/8"
+              style={{ borderColor: theme.border }}
+            >
+              {Number(ttsRate.toFixed(2))}x
+            </button>
+            <button
+              title={lang === 'zh' ? '关闭播放条' : 'Close Player'}
+              onClick={stopAndHideTtsBar}
+              className="p-1 rounded-lg opacity-60 hover:opacity-100 cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Progress & Chapter Nav Bar */}
       {!pdfBuffer && !comicPages && (

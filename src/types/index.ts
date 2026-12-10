@@ -74,6 +74,13 @@ export interface BookItem {
   isSample?: boolean;
   /** Extracted character-to-voice assignments for multi-role TTS */
   characterVoices?: BookCharacterVoice[];
+  /** Persisted audiobook playback resume position */
+  ttsResume?: {
+    chapterIndex: number;
+    segmentIndex: number;
+    segmentText?: string;
+    updatedAt: number;
+  };
   /** Stored chapters for built-in sample books or edited books */
   inlineChapters?: ChapterItem[];
 }

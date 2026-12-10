@@ -364,6 +364,9 @@ function isTransliteratedForeignName(name: string): boolean {
   return name.length === 2 ? hits === 2 : hits / name.length >= 0.75;
 }
 
+const LEADING_DESC_PREFIX_RE =
+  /^(?:这个|那个|这名|那名|小男孩|小男生|小女孩|小姑娘|小伙子|老爷子|老太太|老头子|年轻人|中年人|青年人|老太婆|少年|青年|中年|少女|姑娘|丫头|大叔|大婶|大爷|大娘|老汉|老头|老者|老妇|老妪|道长|大师|师父|师傅|先生|小姐|少爷|公子|队长|局长|所长|警官|医生|老板|村长|掌柜|看着|望着|盯着|瞧着|瞪着|对着|向着|朝着|拉着|扶着)/;
+
 function cleanCandidateName(raw: string): string {
   let name = raw.trim();
   // Strip trailing 2-char adverbs/speech verbs repeatedly
@@ -375,6 +378,18 @@ function cleanCandidateName(raw: string): string {
   // Strip trailing single-char verb/particle (fixes "赵毅问" -> "赵毅", "李追远说" -> "李追远")
   while (name.length >= 3 && TRAILING_SINGLE_VERB_RE.test(name) && !TITLE_ANCHOR_RE.test(name)) {
     name = name.slice(0, -1);
+  }
+  // Strip leading descriptor/title/action ("小男孩李追远" -> "李追远", "青年谭文彬" -> "谭文彬")
+  if (name.length >= 4 && !TITLE_ANCHOR_RE.test(name)) {
+    const stripped = name.replace(LEADING_DESC_PREFIX_RE, '');
+    if (
+      stripped !== name &&
+      (stripped.length === 2 || stripped.length === 3) &&
+      (SURNAMES.has(stripped[0]) || COMPOUND_SURNAMES.some((cs) => stripped.startsWith(cs))) &&
+      !BAD_NAME_CHARS.test(stripped)
+    ) {
+      name = stripped;
+    }
   }
   // Strip leading preposition/verb when followed by a valid 2-3 char surname name (fixes "对赵毅" -> "赵毅")
   if (name.length >= 3 && LEADING_PREP_RE.test(name) && !TITLE_ANCHOR_RE.test(name)) {
@@ -866,17 +881,43 @@ export async function analyzeBookCharacters(
   const allStats = Array.from(candidates.values());
   const mergedDrop = new Set<string>();
 
-  // 2a. Merge verb/adverb-contaminated variants (e.g. "赵毅问" / "赵毅走" -> "赵毅")
+  const PREFIX_CONTAM_RE =
+    /^[左右前后上下内外老小大见听看问叫找等跟和对向给被把让连只就才都也又再还却便则乃因为以于从自在到着了过]/;
+
+  // 2a. Merge verb/adverb-contaminated & prefix-contaminated variants (e.g. "赵毅问" -> "赵毅", "左赵毅" -> "赵毅")
   for (const cand of allStats) {
     if (cand.name.length >= 3 && !TITLE_ANCHOR_RE.test(cand.name)) {
+      const candTotal = cand.speechHits + cand.actionHits;
+
+      // Trailing contamination ("赵毅问" -> "赵毅")
       const prefix2 = cand.name.slice(0, 2);
       const base2 = candidates.get(prefix2);
-      const candTotal = cand.speechHits + cand.actionHits;
       if (base2 && base2 !== cand && base2.speechHits + base2.actionHits >= Math.max(3, candTotal * 2)) {
         mergeStatsInto(base2, cand);
         mergedDrop.add(cand.name);
         continue;
       }
+
+      // Leading prefix contamination ("左赵毅" -> "赵毅", "见李追远" -> "李追远")
+      const suffix2 = cand.name.slice(-2);
+      const baseSuffix2 = candidates.get(suffix2);
+      if (
+        cand.name.length === 3 &&
+        baseSuffix2 &&
+        baseSuffix2 !== cand &&
+        SURNAMES.has(suffix2[0])
+      ) {
+        const suffixTotal = baseSuffix2.speechHits + baseSuffix2.actionHits;
+        if (
+          suffixTotal >= Math.max(3, candTotal * 2) ||
+          (PREFIX_CONTAM_RE.test(cand.name) && suffixTotal >= candTotal)
+        ) {
+          mergeStatsInto(baseSuffix2, cand);
+          mergedDrop.add(cand.name);
+          continue;
+        }
+      }
+
       if (cand.name.length >= 4) {
         const prefix3 = cand.name.slice(0, 3);
         const base3 = candidates.get(prefix3);
@@ -885,11 +926,23 @@ export async function analyzeBookCharacters(
           mergedDrop.add(cand.name);
           continue;
         }
+        const suffix3 = cand.name.slice(-3);
+        const baseSuffix3 = candidates.get(suffix3);
+        if (
+          baseSuffix3 &&
+          baseSuffix3 !== cand &&
+          (baseSuffix3.speechHits + baseSuffix3.actionHits >= Math.max(3, candTotal * 2) ||
+            (PREFIX_CONTAM_RE.test(cand.name) && baseSuffix3.speechHits + baseSuffix3.actionHits >= candTotal))
+        ) {
+          mergeStatsInto(baseSuffix3, cand);
+          mergedDrop.add(cand.name);
+          continue;
+        }
       }
     }
   }
 
-  // 2b. Merge Chinese given-name aliases ("追远" -> "李追远", "文彬" -> "谭文彬") & foreign first-name aliases
+  // 2b. Merge Chinese given-name aliases ("追远" -> "李追远") only when the full name has strong independent frequency!
   const fullNames = allStats.filter(
     (s) =>
       !mergedDrop.has(s.name) &&
@@ -900,16 +953,41 @@ export async function analyzeBookCharacters(
   for (const shortSt of allStats) {
     if (mergedDrop.has(shortSt.name)) continue;
     if (shortSt.name.includes('·') || shortSt.name.includes('•')) continue;
-    const fullMatch = fullNames.find(
-      (full) =>
-        full.name !== shortSt.name &&
-        ((shortSt.name.length === 2 && full.name.length === 3 && full.name.endsWith(shortSt.name)) ||
-          ((full.name.includes('·') || full.name.includes('•')) &&
-            (full.name.startsWith(`${shortSt.name}·`) || full.name.startsWith(`${shortSt.name}•`))))
-    );
+    const shortTotal = shortSt.speechHits + shortSt.actionHits;
+    const fullMatch = fullNames.find((full) => {
+      if (full.name === shortSt.name) return false;
+      const fullTotal = full.speechHits + full.actionHits;
+      if (shortSt.name.length === 2 && full.name.length === 3 && full.name.endsWith(shortSt.name)) {
+        // Protect real 2-char names like "赵毅" from being swallowed by rare prefix accidents like "左赵毅"
+        return fullTotal >= Math.max(3, Math.ceil(shortTotal * 0.3));
+      }
+      return (
+        (full.name.includes('·') || full.name.includes('•')) &&
+        (full.name.startsWith(`${shortSt.name}·`) || full.name.startsWith(`${shortSt.name}•`))
+      );
+    });
     if (fullMatch) {
       mergeStatsInto(fullMatch, shortSt);
       mergedDrop.add(shortSt.name);
+    }
+  }
+
+  // 2b-extra: Low-frequency suspect cleanup in long books (drop or merge rare accidental 3-char collisions with high-freq chars)
+  if (total > 100) {
+    for (const s of allStats) {
+      if (mergedDrop.has(s.name)) continue;
+      const sTotal = s.speechHits + s.actionHits;
+      if (sTotal < 4 && s.name.length >= 3 && !TITLE_ANCHOR_RE.test(s.name)) {
+        const highHead = candidates.get(s.name.slice(0, 2));
+        const highTail = candidates.get(s.name.slice(-2));
+        if (highHead && !mergedDrop.has(highHead.name) && highHead.speechHits + highHead.actionHits >= 10) {
+          mergeStatsInto(highHead, s);
+          mergedDrop.add(s.name);
+        } else if (highTail && !mergedDrop.has(highTail.name) && highTail.speechHits + highTail.actionHits >= 10) {
+          mergeStatsInto(highTail, s);
+          mergedDrop.add(s.name);
+        }
+      }
     }
   }
 
@@ -1273,7 +1351,8 @@ export async function prepareTtsSegmentAudio(
   text: string,
   preset: VoicePreset,
   ttsConfig: TtsEngineConfig,
-  rateMultiplier: number
+  rateMultiplier: number,
+  isDialogue?: boolean
 ): Promise<Blob | null> {
   const cleanText = text.trim();
   if (!cleanText) return null;
@@ -1296,6 +1375,7 @@ export async function prepareTtsSegmentAudio(
       pitchRatio: preset.neuralPitchRatio,
       expressiveness: preset.expressiveness,
       dspProfile: preset.dspProfile,
+      isDialogue,
     });
   }
 
