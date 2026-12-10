@@ -232,17 +232,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'elder_grandpa',
-    label: '慈祥老爷爷 · 凡尘老者（沧桑沙哑不发闷）',
+    label: '慈祥老爷爷 · 凡尘老者（苍老沉稳干净）',
     labelEn: 'Grandpa · Elder Male',
     roleType: 'elder_male',
     neuralModelId: 'vits-zh-hf-fanchen-C',
     neuralSpeakerId: 69,
-    neuralPitchRatio: 0.94,
+    neuralPitchRatio: 0.93,
     expressiveness: 0.95,
     dspProfile: 'elder_male',
     pitch: 0.78,
     edgePitch: '-12Hz',
-    rateFactor: 0.85,
+    rateFactor: 0.84,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-YunzeNeural',
     volcVoice: 'BV158_streaming',
@@ -252,7 +252,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'elder_grandma',
-    label: '和蔼老婆婆 · 凡尘老妪（苍老慈祥清晰）',
+    label: '和蔼老婆婆 · 凡尘老妪（苍老慈祥干净）',
     labelEn: 'Grandma · Elder Female',
     roleType: 'elder_female',
     neuralModelId: 'vits-zh-hf-fanchen-C',
@@ -262,7 +262,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
     dspProfile: 'elder_female',
     pitch: 0.9,
     edgePitch: '-8Hz',
-    rateFactor: 0.86,
+    rateFactor: 0.85,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaoruiNeural',
     volcVoice: 'BV157_streaming',
@@ -1052,6 +1052,77 @@ export interface TtsSegment {
   voicePresetId: string;
 }
 
+const SPEECH_ATTRIB_VERBS_RE =
+  /(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|开口|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|道|说|问|喊|叫|叹|哼|骂|回|答)/;
+
+const LISTENER_PREFIX_RE = /(?:看着|望着|盯着|瞧着|瞪着|对着|向着|朝着|拉着|扶着|拍着|拦着|对|向|朝|给|和|跟|与|冲|替|帮|同|、|及)$/;
+
+/**
+ * Find the most likely speaking character inside pure NARRATION text (never inside quotes!).
+ * Distinguishes grammatical subject from listener/object ("A看着B，说道：" -> A speaks, not B),
+ * prioritizes direct speech verbs/colons, then proximity to the quote.
+ */
+function findSpeakerInNarration(
+  narrationText: string,
+  namedChars: BookCharacterVoice[],
+  preferLast: boolean
+): BookCharacterVoice | null {
+  const clean = narrationText.trim();
+  if (!clean) return null;
+
+  const sortedChars = [...namedChars].sort((a, b) => b.name.length - a.name.length);
+
+  interface Hit {
+    ch: BookCharacterVoice;
+    idx: number;
+    endIdx: number;
+    isDirectSpeechVerb: boolean;
+    isListener: boolean;
+    isFullName: boolean;
+  }
+
+  const hits: Hit[] = [];
+  for (const ch of sortedChars) {
+    const terms: Array<{ term: string; isFull: boolean }> = [{ term: ch.name, isFull: true }];
+    if (ch.name.length === 3) {
+      terms.push({ term: ch.name.slice(1), isFull: false });
+    }
+    for (const { term, isFull } of terms) {
+      let from = 0;
+      while (from < clean.length) {
+        const idx = clean.indexOf(term, from);
+        if (idx === -1) break;
+        const endIdx = idx + term.length;
+        const before = clean.slice(Math.max(0, idx - 6), idx);
+        const after = clean.slice(endIdx, Math.min(clean.length, endIdx + 22));
+        const isListener = LISTENER_PREFIX_RE.test(before) && !new RegExp(`^[，]?${SPEECH_ATTRIB_VERBS_RE.source}`).test(after);
+        const hasColon = /^[^，。！？\n]{0,18}[：:]\s*$/.test(after);
+        const hasSpeechVerb = new RegExp(`^[^，。！？\\n]{0,16}?${SPEECH_ATTRIB_VERBS_RE.source}`).test(after);
+        hits.push({
+          ch,
+          idx,
+          endIdx,
+          isDirectSpeechVerb: hasColon || hasSpeechVerb,
+          isListener,
+          isFullName: isFull,
+        });
+        from = idx + term.length;
+      }
+    }
+  }
+
+  if (hits.length === 0) return null;
+
+  hits.sort((a, b) => {
+    if (a.isListener !== b.isListener) return a.isListener ? 1 : -1;
+    if (a.isDirectSpeechVerb !== b.isDirectSpeechVerb) return a.isDirectSpeechVerb ? -1 : 1;
+    if (a.isFullName !== b.isFullName) return a.isFullName ? -1 : 1;
+    return preferLast ? b.idx - a.idx : a.idx - b.idx;
+  });
+
+  return hits[0].ch;
+}
+
 /** Splits chapter text into Narrator vs Character Dialogue segments for Multi-Role playback */
 export function segmentChapterForMultiRole(
   plainText: string,
@@ -1074,33 +1145,92 @@ export function segmentChapterForMultiRole(
 
   const segments: TtsSegment[] = [];
   let lastSpeaker: BookCharacterVoice | null = null;
+  let pendingQuoteSpeaker: BookCharacterVoice | null = null;
+
+  const QUOTE_SPLIT_RE = /(“[^”]+”|"[^"]+"|「[^」]+」|^“[^”]+$|^「[^」]+$)/g;
+  const IS_QUOTE_RE = /^[“"「]/;
+  const LEADING_QUOTE_END_RE = /[：:]\s*$/;
 
   for (const para of paragraphs) {
-    let matchedChar: BookCharacterVoice | null = null;
-    for (const ch of namedChars) {
-      if (para.includes(ch.name) || (ch.name.length === 3 && para.includes(ch.name.slice(1)))) {
-        matchedChar = ch;
-        break;
-      }
-    }
-    if (matchedChar) lastSpeaker = matchedChar;
+    const parts = para.split(QUOTE_SPLIT_RE).filter((s) => s.trim());
+    const hasQuote = parts.some((p) => IS_QUOTE_RE.test(p));
 
-    const quoteParts = para.split(/(“[^”]+”|"[^"]+"|「[^」]+」)/g).filter((s) => s.trim());
-    for (const part of quoteParts) {
-      const isQuote = /^[“"「]/.test(part);
-      if (isQuote && (matchedChar || lastSpeaker)) {
-        const sp = matchedChar || lastSpeaker!;
-        segments.push({
-          text: part.replace(/^[“"「]|[”"」]$/g, ''),
-          speaker: sp.name,
-          voicePresetId: sp.voicePresetId,
-        });
-      } else {
+    if (!hasQuote) {
+      // Pure narration paragraph — search only narration, update lastSpeaker and lock pendingQuoteSpeaker if ending with ':' or speech verb
+      const matched = findSpeakerInNarration(para, namedChars, true);
+      if (matched) {
+        lastSpeaker = matched;
+        const endsWithLeadIn =
+          LEADING_QUOTE_END_RE.test(para) ||
+          new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(para);
+        if (endsWithLeadIn) {
+          pendingQuoteSpeaker = matched;
+        }
+      }
+      segments.push({
+        text: para,
+        speaker: '旁白',
+        voicePresetId: narratorPreset,
+      });
+      continue;
+    }
+
+    // Paragraph contains dialogue quotes: attribute each quote strictly from narration parts!
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const isQuote = IS_QUOTE_RE.test(part);
+      if (!isQuote) {
+        const matched = findSpeakerInNarration(part, namedChars, true);
+        if (matched) {
+          lastSpeaker = matched;
+          if (LEADING_QUOTE_END_RE.test(part) || new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(part)) {
+            pendingQuoteSpeaker = matched;
+          }
+        }
         segments.push({
           text: part,
           speaker: '旁白',
           voicePresetId: narratorPreset,
         });
+      } else {
+        // Determine speaker for this quote:
+        // 1) Nearest narration right before this quote
+        let sp: BookCharacterVoice | null = null;
+        const prevPart = i > 0 && !IS_QUOTE_RE.test(parts[i - 1]) ? parts[i - 1] : '';
+        if (prevPart) {
+          sp = findSpeakerInNarration(prevPart, namedChars, true);
+        }
+        // 2) Or post-quote attribution right after this quote ("..." 谭文彬笑道)
+        if (!sp) {
+          const nextPart = i + 1 < parts.length && !IS_QUOTE_RE.test(parts[i + 1]) ? parts[i + 1] : '';
+          if (nextPart) {
+            sp = findSpeakerInNarration(nextPart, namedChars, false);
+          }
+        }
+        // 3) Or pending cross-paragraph lead-in ("谭文彬一边跑还一边喊：" -> next para quote)
+        if (!sp && pendingQuoteSpeaker) {
+          sp = pendingQuoteSpeaker;
+        }
+        // 4) Fallback to lastSpeaker
+        if (!sp) {
+          sp = lastSpeaker;
+        }
+
+        if (sp) {
+          lastSpeaker = sp;
+          pendingQuoteSpeaker = null;
+          segments.push({
+            text: part.replace(/^[“"「]|[”"」]$/g, ''),
+            speaker: sp.name,
+            voicePresetId: sp.voicePresetId,
+          });
+        } else {
+          segments.push({
+            text: part.replace(/^[“"「]|[”"」]$/g, ''),
+            speaker: '旁白',
+            voicePresetId: narratorPreset,
+          });
+        }
       }
     }
   }

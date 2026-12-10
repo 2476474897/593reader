@@ -24,6 +24,9 @@ import {
   Copy,
   Send,
   Menu,
+  UserPlus,
+  Highlighter,
+  Headphones,
 } from 'lucide-react';
 import {
   AIConfig,
@@ -57,8 +60,10 @@ import {
   getVoicePreset,
   playTtsSegment,
   ROLE_TYPE_LABELS,
+  roleTypeToDefaultPreset,
   segmentChapterForMultiRole,
   stopAllTtsPlayback,
+  TtsSegment,
   unlockAudioOnUserGesture,
   VOICE_PRESETS,
 } from '../../utils/ttsEngine';
@@ -124,7 +129,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [activeFootnote, setActiveFootnote] = useState<{ text: string; x: number; y: number } | null>(null);
 
   // Text selection toolbar state
-  const [selectionInfo, setSelectionInfo] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [selectionInfo, setSelectionInfo] = useState<{ text: string; x: number; y: number; isTouch?: boolean } | null>(
+    null
+  );
   const [noteDraft, setNoteDraft] = useState('');
   const [showNoteInput, setShowNoteInput] = useState(false);
 
@@ -137,6 +144,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [analyzingChars, setAnalyzingChars] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
   const [charVoices, setCharVoices] = useState<BookCharacterVoice[]>(book.characterVoices || []);
+  const [charSearchQuery, setCharSearchQuery] = useState('');
   const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
   const [testingCharName, setTestingCharName] = useState<string | null>(null);
   const [newCharName, setNewCharName] = useState('');
@@ -471,22 +479,66 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setActiveFootnote(null);
   };
 
-  // Handle text selection for floating highlight/AI/share toolbar
-  const handleMouseUp = () => {
+  // Handle text selection (desktop drag + mobile iOS/Android long-press)
+  const updateSelectionFromDom = (isTouch = false) => {
     const sel = window.getSelection();
-    const text = sel?.toString().trim() || '';
-    if (text.length < 2) {
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       if (!showNoteInput) setSelectionInfo(null);
       return;
     }
-    const range = sel?.getRangeAt(0);
-    const rect = range?.getBoundingClientRect();
-    if (!rect) return;
+    const container = contentRef.current;
+    if (container && sel.anchorNode && !container.contains(sel.anchorNode)) {
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 1) {
+      if (!showNoteInput) setSelectionInfo(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) return;
     setSelectionInfo({
       text,
-      x: Math.min(window.innerWidth - 360, Math.max(20, rect.left + rect.width / 2 - 170)),
-      y: Math.max(64, rect.top - 52),
+      x: Math.min(window.innerWidth - 380, Math.max(16, rect.left + rect.width / 2 - 180)),
+      y: Math.max(64, rect.top - 58),
+      isTouch: isTouch || window.innerWidth < 640,
     });
+  };
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const onSelectionChange = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+        updateSelectionFromDom(isTouchDevice);
+      }, 140);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [showNoteInput]);
+
+  const copyTextToClipboard = async (text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
   };
 
   // Generate & export a Reeden-style Shareable Quote Card PNG
@@ -576,7 +628,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  // Start / Stop Multi-Role TTS
+  const runTtsSegments = async (segments: TtsSegment[]) => {
+    ttsAbortRef.current = false;
+    setTtsPlaying(true);
+    for (const seg of segments) {
+      if (ttsAbortRef.current) break;
+      const preset = getVoicePreset(seg.voicePresetId);
+      setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
+      await playTtsSegment(seg.text, preset, ttsConfig, ttsRate, voices);
+    }
+    if (!ttsAbortRef.current) {
+      setTtsPlaying(false);
+      setCurrentSpeakerLabel('');
+    }
+  };
+
+  // Start / Stop Multi-Role TTS for current chapter
   const toggleTts = async () => {
     if (ttsPlaying) {
       ttsAbortRef.current = true;
@@ -588,26 +655,104 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     unlockAudioOnUserGesture();
     const text = currentChapter?.plainText || '';
     if (!text) return;
-    ttsAbortRef.current = false;
-    setTtsPlaying(true);
 
     const segments = segmentChapterForMultiRole(
       text.slice(0, 18000),
       charVoices,
       ttsPresetId,
-      ttsConfig.multiRoleEnabled && charVoices.length > 1
+      ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
     );
+    await runTtsSegments(segments);
+  };
 
-    for (const seg of segments) {
-      if (ttsAbortRef.current) break;
-      const preset = getVoicePreset(seg.voicePresetId);
-      setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
-      await playTtsSegment(seg.text, preset, ttsConfig, ttsRate, voices);
+  // Read ONLY the selected text using multi-role / narrator voice
+  const playSelectedText = async (selectedText: string) => {
+    unlockAudioOnUserGesture();
+    ttsAbortRef.current = true;
+    stopAllTtsPlayback();
+    await new Promise((r) => window.setTimeout(r, 30));
+
+    const segments = segmentChapterForMultiRole(
+      selectedText,
+      charVoices,
+      ttsPresetId,
+      ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
+    );
+    await runTtsSegments(segments);
+  };
+
+  // "从此听": segment full chapter for accurate speaker context, locate selected passage, and read continuously from here!
+  const startTtsFromSelection = async (selectedText: string) => {
+    unlockAudioOnUserGesture();
+    ttsAbortRef.current = true;
+    stopAllTtsPlayback();
+    await new Promise((r) => window.setTimeout(r, 30));
+
+    const chapterText = currentChapter?.plainText || '';
+    if (!chapterText) return;
+
+    const multiRole = ttsConfig.multiRoleEnabled !== false && charVoices.length > 1;
+    const allSegments = segmentChapterForMultiRole(chapterText, charVoices, ttsPresetId, multiRole);
+    if (allSegments.length === 0) return;
+
+    const normalize = (s: string) => s.replace(/[\s“”"「」『』]/g, '');
+    const needle = normalize(selectedText);
+    const probe = needle.slice(0, 14);
+
+    let startIdx = -1;
+    if (probe) {
+      const toNorm = (t: string) =>
+        normalize(
+          readerSettings.chineseConversion !== 'none'
+            ? convertChinese(t, readerSettings.chineseConversion)
+            : t
+        );
+      // Pass 1: Direct match inside a single segment
+      startIdx = allSegments.findIndex((seg) => {
+        const segNorm = toNorm(seg.text);
+        return segNorm.includes(probe) || (segNorm.length >= 3 && needle.includes(segNorm));
+      });
+      // Pass 2: Cross-segment boundary fallback (if selection spans narration + quote)
+      if (startIdx < 0) {
+        startIdx = allSegments.findIndex((seg, idx) => {
+          const segNorm = toNorm(seg.text);
+          const nextNorm = idx + 1 < allSegments.length ? toNorm(allSegments[idx + 1].text) : '';
+          return (segNorm + nextNorm).includes(probe);
+        });
+      }
     }
-    if (!ttsAbortRef.current) {
-      setTtsPlaying(false);
-      setCurrentSpeakerLabel('');
+    if (startIdx < 0) startIdx = 0;
+
+    await runTtsSegments(allSegments.slice(startIdx));
+  };
+
+  // Add selected text as a book character with smart role/voice inference and open TTS character sheet
+  const addSelectedAsCharacter = (rawText: string) => {
+    const cleanName = rawText.replace(/[“”"「」『』，。！？；：、\s]/g, '').slice(0, 12);
+    if (!cleanName) return;
+
+    const existing = charVoices.find((c) => c.name === cleanName);
+    if (!existing) {
+      let roleType: BookCharacterVoice['roleType'] = 'male';
+      if (/奶|婆|太婆|老妪|老太/.test(cleanName)) roleType = 'elder_female';
+      else if (/爷|太爷|老汉|老头|老者|老丈/.test(cleanName)) roleType = 'elder_male';
+      else if (/婶|大娘|嫂|夫人|太太|姨|妈|妇女/.test(cleanName)) roleType = 'woman';
+      else if (/姐/.test(cleanName)) roleType = 'mature_female';
+      else if (/妹|丫头|姑娘|萝莉|小姐/.test(cleanName)) roleType = 'loli';
+      else if (/小宝|娃娃|童/.test(cleanName)) roleType = 'child';
+      else if (/大叔|掌门|宗主|将军|老爷|村长|道长|师父|师傅/.test(cleanName)) roleType = 'deep_male';
+      else if (/少爷|公子|师弟|小哥/.test(cleanName)) roleType = 'boy';
+
+      const voicePresetId = roleTypeToDefaultPreset(roleType);
+      const next: BookCharacterVoice[] = [
+        ...charVoices,
+        { name: cleanName, roleType, voicePresetId, mentions: 1 },
+      ];
+      setCharVoices(next);
+      onUpdateBook(book.id, { characterVoices: next });
     }
+    setCharSearchQuery(cleanName);
+    setDrawer('tts');
   };
 
   const handleAnalyzeCharacters = async () => {
@@ -690,6 +835,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <span className="hidden sm:inline">{t('backToShelf', lang)}</span>
           </button>
           <span className="text-xs font-semibold truncate">{currentChapter?.title || book.title}</span>
+          <button
+            onClick={() => {
+              setTocSelectedIdx(chapterIdx);
+              setDrawer(drawer === 'toc' ? 'none' : 'toc');
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium hover:bg-black/8 cursor-pointer shrink-0 border"
+            style={{ borderColor: theme.border }}
+          >
+            <List size={13} />
+            <span>{lang === 'zh' ? '目录' : 'TOC'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 titlebar-no-drag shrink-0">
@@ -752,7 +908,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <div
             ref={contentRef}
             onClick={handleProseClick}
-            onMouseUp={handleMouseUp}
+            onMouseUp={() => updateSelectionFromDom(false)}
+            onTouchEnd={() => window.setTimeout(() => updateSelectionFromDom(true), 80)}
             onScroll={handleContainerScroll}
             className={`flex-1 h-full overflow-y-auto relative ${
               readerSettings.paperTexture && readerSettings.paperTexture !== 'none'
@@ -893,14 +1050,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             chapterTitle: currentChapter?.title || book.title,
                             excerpt: (currentChapter?.plainText || '').slice(0, 90),
                           }),
-                      },
-                      {
-                        icon: List,
-                        label: lang === 'zh' ? '目录' : 'Table of Contents',
-                        onClick: () => {
-                          setTocSelectedIdx(chapterIdx);
-                          setDrawer('toc');
-                        },
                       },
                       {
                         icon: Search,
@@ -1575,6 +1724,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </button>
                     </form>
 
+                    {/* Search characters */}
+                    {charVoices.length > 0 && (
+                      <div className="relative flex items-center">
+                        <Search size={13} className="absolute left-2.5 opacity-50 pointer-events-none" />
+                        <input
+                          value={charSearchQuery}
+                          onChange={(e) => setCharSearchQuery(e.target.value)}
+                          placeholder={lang === 'zh' ? '搜索角色名或类型...' : 'Search characters...'}
+                          className="w-full pl-7 pr-7 py-1.5 rounded-lg border bg-transparent text-xs outline-none"
+                          style={{ borderColor: theme.border }}
+                        />
+                        {charSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setCharSearchQuery('')}
+                            className="absolute right-2 opacity-60 hover:opacity-100 cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     {charVoices.length === 0 ? (
                       <div className="p-3 rounded-xl border border-dashed text-[11px] opacity-70 text-center" style={{ borderColor: theme.border }}>
                         {lang === 'zh'
@@ -1583,7 +1755,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-2 pb-4">
-                        {charVoices.map((ch) => (
+                        {(() => {
+                          const q = charSearchQuery.trim().toLowerCase();
+                          const filtered = charVoices.filter((ch) => {
+                            if (!q) return true;
+                            const roleLabel = (ROLE_TYPE_LABELS[ch.roleType] || ch.roleType).toLowerCase();
+                            return ch.name.toLowerCase().includes(q) || roleLabel.includes(q);
+                          });
+                          if (filtered.length === 0) {
+                            return (
+                              <div className="p-3 rounded-xl border border-dashed text-[11px] opacity-70 text-center" style={{ borderColor: theme.border }}>
+                                {lang === 'zh' ? '没有匹配的角色，点击上方 + 可手动添加。' : 'No matching characters.'}
+                              </div>
+                            );
+                          }
+                          return filtered.map((ch) => (
                           <div
                             key={ch.name}
                             className="p-2.5 rounded-xl border space-y-1.5"
@@ -1647,7 +1833,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               ))}
                             </select>
                           </div>
-                        ))}
+                        ));
+                        })()}
                       </div>
                     )}
                   </div>
@@ -1876,106 +2063,203 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       )}
 
-      {/* Floating Selection Toolbar (Highlight, Note, Vocab, AI Explain/Translate, Share Card) */}
+      {/* Floating Selection Toolbar (Copy, Read Aloud, Read From Here, Set as Character, Highlight, Search + Note/Vocab/AI) */}
       {selectionInfo && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 rounded-xl shadow-2xl border p-2 space-y-2"
-          style={{
-            left: selectionInfo.x,
-            top: selectionInfo.y,
-            backgroundColor: theme.surface,
-            borderColor: theme.border,
-          }}
+          className="fixed z-50 rounded-2xl shadow-2xl border p-2.5 space-y-2"
+          style={
+            selectionInfo.isTouch || window.innerWidth < 640
+              ? {
+                  left: '50%',
+                  bottom: 'calc(env(safe-area-inset-bottom) + 64px)',
+                  transform: 'translateX(-50%)',
+                  width: 'min(94vw, 380px)',
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                }
+              : {
+                  left: selectionInfo.x,
+                  top: selectionInfo.y,
+                  maxWidth: '400px',
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                }
+          }
         >
-          <div className="flex items-center gap-1.5">
-            {(['terracotta', 'amber', 'sage', 'sky', 'plum'] as const).map((col) => (
-              <button
-                key={col}
-                title={`Highlight (${col})`}
-                onClick={() => {
-                  onAddAnnotation({
-                    bookId: book.id,
-                    bookTitle: book.title,
-                    chapterIndex: chapterIdx,
-                    chapterTitle: currentChapter?.title || book.title,
-                    text: selectionInfo.text,
-                    note: '',
-                    color: col,
-                    style: 'highlight',
-                    tags: [],
-                  });
-                  setSelectionInfo(null);
-                  window.getSelection()?.removeAllRanges();
-                }}
-                className="w-5 h-5 rounded-full cursor-pointer border border-white/40 hover:scale-110 transition"
-                style={{ backgroundColor: HIGHLIGHT_COLORS[col].underline }}
-              />
-            ))}
-            <div className="w-px h-4 mx-1" style={{ backgroundColor: theme.border }} />
+          {/* Primary Action Grid */}
+          <div className="grid grid-cols-3 gap-1.5 text-[11px] font-medium">
             <button
-              onClick={() => setShowNoteInput(!showNoteInput)}
-              title={lang === 'zh' ? '添加笔记' : 'Add Note'}
-              className="px-2 py-1 rounded text-[11px] hover:bg-black/10 cursor-pointer"
+              onClick={() => {
+                copyTextToClipboard(selectionInfo.text);
+                setSelectionInfo(null);
+                window.getSelection()?.removeAllRanges();
+              }}
+              className="px-2 py-1.5 rounded-lg border hover:bg-black/8 cursor-pointer inline-flex items-center justify-center gap-1"
+              style={{ borderColor: theme.border }}
             >
-              {lang === 'zh' ? '笔记' : 'Note'}
+              <Copy size={12} />
+              <span>{lang === 'zh' ? '复制' : 'Copy'}</span>
             </button>
             <button
               onClick={() => {
-                onAddVocab({
-                  word: selectionInfo.text.slice(0, 40),
-                  definition: 'Saved from reader — click AI to define in context.',
-                  context: selectionInfo.text,
+                const text = selectionInfo.text;
+                setSelectionInfo(null);
+                window.getSelection()?.removeAllRanges();
+                playSelectedText(text);
+              }}
+              className="px-2 py-1.5 rounded-lg border hover:bg-black/8 cursor-pointer inline-flex items-center justify-center gap-1"
+              style={{ borderColor: theme.border }}
+            >
+              <Volume2 size={12} />
+              <span>{lang === 'zh' ? '朗读' : 'Read'}</span>
+            </button>
+            <button
+              onClick={() => {
+                const text = selectionInfo.text;
+                setSelectionInfo(null);
+                window.getSelection()?.removeAllRanges();
+                startTtsFromSelection(text);
+              }}
+              className="px-2 py-1.5 rounded-lg text-white cursor-pointer inline-flex items-center justify-center gap-1 font-semibold"
+              style={{ backgroundColor: theme.accent }}
+            >
+              <Headphones size={12} />
+              <span>{lang === 'zh' ? '从此听' : 'From Here'}</span>
+            </button>
+            <button
+              onClick={() => {
+                const text = selectionInfo.text;
+                setSelectionInfo(null);
+                window.getSelection()?.removeAllRanges();
+                addSelectedAsCharacter(text);
+              }}
+              className="px-2 py-1.5 rounded-lg border hover:bg-black/8 cursor-pointer inline-flex items-center justify-center gap-1"
+              style={{ borderColor: theme.border }}
+            >
+              <UserPlus size={12} />
+              <span>{lang === 'zh' ? '设为角色' : 'Character'}</span>
+            </button>
+            <button
+              onClick={() => {
+                onAddAnnotation({
+                  bookId: book.id,
                   bookTitle: book.title,
+                  chapterIndex: chapterIdx,
+                  chapterTitle: currentChapter?.title || book.title,
+                  text: selectionInfo.text,
+                  note: '',
+                  color: 'terracotta',
+                  style: 'highlight',
+                  tags: [],
                 });
                 setSelectionInfo(null);
+                window.getSelection()?.removeAllRanges();
               }}
-              title="Save to Vocabulary"
-              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              className="px-2 py-1.5 rounded-lg border hover:bg-black/8 cursor-pointer inline-flex items-center justify-center gap-1"
+              style={{ borderColor: theme.border }}
             >
-              <BookA size={13} />
+              <Highlighter size={12} />
+              <span>{lang === 'zh' ? '高亮' : 'Highlight'}</span>
             </button>
             <button
               onClick={() => {
-                navigator.clipboard?.writeText(selectionInfo.text);
+                const text = selectionInfo.text;
+                setSearchQuery(text);
                 setSelectionInfo(null);
+                window.getSelection()?.removeAllRanges();
+                setDrawer('search');
               }}
-              title="Copy"
-              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              className="px-2 py-1.5 rounded-lg border hover:bg-black/8 cursor-pointer inline-flex items-center justify-center gap-1"
+              style={{ borderColor: theme.border }}
             >
-              <Copy size={13} />
+              <Search size={12} />
+              <span>{lang === 'zh' ? '搜索' : 'Search'}</span>
             </button>
-            <button
-              onClick={() => {
-                sendAiPrompt(`Translate and briefly explain this passage:\n"${selectionInfo.text}"`);
-                setSelectionInfo(null);
-              }}
-              title="AI Translate"
-              className="p-1 rounded hover:bg-black/10 cursor-pointer"
-            >
-              <Languages size={13} />
-            </button>
-            <button
-              onClick={() => {
-                sendAiPrompt(`Explain the meaning and literary context of:\n"${selectionInfo.text}"`);
-                setSelectionInfo(null);
-              }}
-              title="AI Explain"
-              className="p-1 rounded hover:bg-black/10 cursor-pointer"
-              style={{ color: theme.accent }}
-            >
-              <Sparkles size={13} />
-            </button>
-            <button
-              onClick={() => {
-                exportShareCard(selectionInfo.text);
-                setSelectionInfo(null);
-              }}
-              title="Export Share Card PNG"
-              className="p-1 rounded hover:bg-black/10 cursor-pointer"
-            >
-              <Share2 size={13} />
-            </button>
+          </div>
+
+          {/* Secondary Row: 5 Highlight Colors + Note / Vocab / AI / Share */}
+          <div className="flex items-center justify-between gap-1.5 pt-1 border-t" style={{ borderColor: theme.border }}>
+            <div className="flex items-center gap-1.5">
+              {(['terracotta', 'amber', 'sage', 'sky', 'plum'] as const).map((col) => (
+                <button
+                  key={col}
+                  title={`Highlight (${col})`}
+                  onClick={() => {
+                    onAddAnnotation({
+                      bookId: book.id,
+                      bookTitle: book.title,
+                      chapterIndex: chapterIdx,
+                      chapterTitle: currentChapter?.title || book.title,
+                      text: selectionInfo.text,
+                      note: '',
+                      color: col,
+                      style: 'highlight',
+                      tags: [],
+                    });
+                    setSelectionInfo(null);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                  className="w-4 h-4 rounded-full cursor-pointer border border-white/40 hover:scale-110 transition"
+                  style={{ backgroundColor: HIGHLIGHT_COLORS[col].underline }}
+                />
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setShowNoteInput(!showNoteInput)}
+                title={lang === 'zh' ? '添加笔记' : 'Add Note'}
+                className="px-1.5 py-0.5 rounded text-[11px] hover:bg-black/10 cursor-pointer"
+              >
+                {lang === 'zh' ? '笔记' : 'Note'}
+              </button>
+              <button
+                onClick={() => {
+                  onAddVocab({
+                    word: selectionInfo.text.slice(0, 40),
+                    definition: 'Saved from reader — click AI to define in context.',
+                    context: selectionInfo.text,
+                    bookTitle: book.title,
+                  });
+                  setSelectionInfo(null);
+                }}
+                title="Save to Vocabulary"
+                className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              >
+                <BookA size={13} />
+              </button>
+              <button
+                onClick={() => {
+                  sendAiPrompt(`Translate and briefly explain this passage:\n"${selectionInfo.text}"`);
+                  setSelectionInfo(null);
+                }}
+                title="AI Translate"
+                className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              >
+                <Languages size={13} />
+              </button>
+              <button
+                onClick={() => {
+                  sendAiPrompt(`Explain the meaning and literary context of:\n"${selectionInfo.text}"`);
+                  setSelectionInfo(null);
+                }}
+                title="AI Explain"
+                className="p-1 rounded hover:bg-black/10 cursor-pointer"
+                style={{ color: theme.accent }}
+              >
+                <Sparkles size={13} />
+              </button>
+              <button
+                onClick={() => {
+                  exportShareCard(selectionInfo.text);
+                  setSelectionInfo(null);
+                }}
+                title="Export Share Card PNG"
+                className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              >
+                <Share2 size={13} />
+              </button>
+            </div>
           </div>
 
           {showNoteInput && (

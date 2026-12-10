@@ -584,12 +584,12 @@ function applyVoiceDspProfile(pcm: Float32Array, sr: number, profile: VoiceDspPr
     const isMale = profile === 'elder_male';
     const n = pcm.length;
 
-    // 1. Micro-Jitter (irregular vocal cord tremor via fractional delay line, ~0.38ms depth)
+    // 1. Clean Micro-Jitter (gentle dual-sine vocal cord tremor, zero noise)
     const jittered = new Float32Array(n);
     const maxDelay = Math.ceil(sr * 0.0012);
-    const depth = sr * (isMale ? 0.00038 : 0.00042);
-    const f1 = isMale ? 4.9 : 5.6;
-    const f2 = isMale ? 6.8 : 7.9;
+    const depth = sr * (isMale ? 0.00024 : 0.00026);
+    const f1 = isMale ? 4.8 : 5.4;
+    const f2 = isMale ? 6.5 : 7.3;
     for (let i = 0; i < n; i++) {
       const t = i / sr;
       const mod = 0.6 * Math.sin(2 * Math.PI * f1 * t) + 0.4 * Math.sin(2 * Math.PI * f2 * t + 1.3);
@@ -601,50 +601,24 @@ function applyVoiceDspProfile(pcm: Float32Array, sr: number, profile: VoiceDspPr
       jittered[i] = s0 + (s1 - s0) * frac;
     }
 
-    // 2. Mid-high vocal cord raspiness (extract 1.2-3.4kHz band, apply subtle asymmetric gravel)
-    const midBand = applyBiquad(jittered, sr, 'bandpass', isMale ? 1900 : 2300, 1.0);
-    const raspy = new Float32Array(n);
-    let env = 0;
-    // Deterministic fast PRNG for clean envelope-tracked breathiness
-    let seed = 133791;
-    const nextNoise = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return (seed / 0xffffffff) * 2 - 1;
-    };
-    const shimmerDepth = isMale ? 0.09 : 0.11;
-    const breathMix = isMale ? 0.045 : 0.055;
-    const gravelMix = isMale ? 0.32 : 0.28;
-
-    let prevNoise = 0;
+    // 2. Clean Micro-Shimmer (pure sine amplitude flutter — zero sand/hourglass noise or tanh distortion)
+    const aged = new Float32Array(n);
+    const shimmerDepth = isMale ? 0.045 : 0.05;
     for (let i = 0; i < n; i++) {
-      const s = jittered[i];
-      const absS = Math.abs(s);
-      env = env * 0.992 + absS * 0.008;
-
-      // Micro-shimmer (amplitude flutter from incomplete vocal fold closure)
       const t = i / sr;
       const shimmer =
         1.0 -
-        shimmerDepth * (0.5 + 0.3 * Math.sin(2 * Math.PI * 8.3 * t) + 0.2 * Math.sin(2 * Math.PI * 13.7 * t));
-
-      // Asymmetric mid-band gravel/sandiness
-      const m = midBand[i] * 3.2;
-      const gravel = Math.tanh(m + 0.22 * m * m) * 0.32;
-
-      // High-passed breath air modulated strictly by vocal envelope (zero background hiss in silence!)
-      const rawNoise = nextNoise();
-      const hpNoise = rawNoise - prevNoise;
-      prevNoise = rawNoise * 0.85;
-      const breath = hpNoise * env * breathMix;
-
-      raspy[i] = s * shimmer + gravel * gravelMix + breath;
+        shimmerDepth * (0.5 + 0.3 * Math.sin(2 * Math.PI * 7.8 * t) + 0.2 * Math.sin(2 * Math.PI * 12.1 * t));
+      aged[i] = jittered[i] * shimmer;
     }
 
-    // 3. Anti-Muffling Presence EQ: strip muddy 420Hz boxiness, keep aged voice crisp & intelligible!
-    let eq = applyBiquad(raspy, sr, 'highpass', isMale ? 95 : 125, 0.75);
-    eq = applyBiquad(eq, sr, 'peaking', 440, 1.15, -3.8); // removes "闷闷的" muffled mud
-    eq = applyBiquad(eq, sr, 'peaking', isMale ? 2600 : 3000, 1.1, 3.6); // crisp aged presence
-    eq = applyBiquad(eq, sr, 'highshelf', 4800, 0.8, 2.2); // airy clarity
+    // 3. Clean Elder Formant EQ: warm chest resonance (male) + anti-muffle 440Hz cut + crisp articulation
+    let eq = applyBiquad(aged, sr, 'highpass', isMale ? 85 : 115, 0.75);
+    if (isMale) {
+      eq = applyBiquad(eq, sr, 'peaking', 180, 1.0, 1.8);
+    }
+    eq = applyBiquad(eq, sr, 'peaking', 440, 1.15, -2.8);
+    eq = applyBiquad(eq, sr, 'peaking', isMale ? 2500 : 2900, 1.1, 2.2);
     return eq;
   }
 
