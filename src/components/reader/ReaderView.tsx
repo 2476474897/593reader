@@ -58,7 +58,10 @@ import {
   AnalysisProgress,
   analyzeBookCharacters,
   getVoicePreset,
+  playPreparedTtsBlob,
   playTtsSegment,
+  prepareTtsSegmentAudio,
+  prewarmTtsModelsForSegments,
   ROLE_TYPE_LABELS,
   roleTypeToDefaultPreset,
   segmentChapterForMultiRole,
@@ -631,12 +634,47 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const runTtsSegments = async (segments: TtsSegment[]) => {
     ttsAbortRef.current = false;
     setTtsPlaying(true);
-    for (const seg of segments) {
+
+    // Prewarm upcoming neural models immediately so character voice switches are instant
+    prewarmTtsModelsForSegments(segments);
+
+    const prefetchMap = new Map<number, Promise<Blob | null>>();
+    const schedulePrefetch = (idx: number) => {
+      if (idx < 0 || idx >= segments.length || prefetchMap.has(idx) || ttsAbortRef.current) return;
+      const seg = segments[idx];
+      if (!seg.text.trim()) return;
+      const preset = getVoicePreset(seg.voicePresetId);
+      prefetchMap.set(
+        idx,
+        prepareTtsSegmentAudio(seg.text, preset, ttsConfig, ttsRate).catch(() => null)
+      );
+    };
+
+    for (let i = 0; i < segments.length; i++) {
       if (ttsAbortRef.current) break;
+      const seg = segments[i];
+      if (!seg.text.trim()) continue;
+
       const preset = getVoicePreset(seg.voicePresetId);
       setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
-      await playTtsSegment(seg.text, preset, ttsConfig, ttsRate, voices);
+
+      // Pipeline: ensure current + next 2 segments are synthesizing in background while current plays
+      schedulePrefetch(i);
+      schedulePrefetch(i + 1);
+      schedulePrefetch(i + 2);
+
+      const preparedBlob = await prefetchMap.get(i)!;
+      prefetchMap.delete(i);
+      if (ttsAbortRef.current) break;
+
+      if (preparedBlob) {
+        await playPreparedTtsBlob(preparedBlob);
+      } else {
+        await playTtsSegment(seg.text, preset, ttsConfig, ttsRate, voices);
+      }
     }
+
+    prefetchMap.clear();
     if (!ttsAbortRef.current) {
       setTtsPlaying(false);
       setCurrentSpeakerLabel('');
@@ -2000,10 +2038,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {/* Bottom Progress & Chapter Nav Bar */}
       {!pdfBuffer && !comicPages && (
         <footer
-          className="h-10 px-6 border-t flex items-center justify-between text-[11px] shrink-0 z-30"
-          style={{ backgroundColor: theme.surface, borderColor: theme.border, color: theme.muted }}
+          className="min-h-10 px-3 md:px-6 gap-2 md:gap-4 border-t flex items-center justify-between text-[11px] shrink-0 z-30"
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+            color: theme.muted,
+            paddingBottom: 'env(safe-area-inset-bottom)',
+          }}
         >
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               onClick={() => goToChapter(chapterIdx - 1)}
               disabled={chapterIdx <= 0}
@@ -2020,21 +2063,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-3 w-72">
+          <div className="flex-1 min-w-0 max-w-xs flex items-center gap-2">
             <input
               type="range"
               min={0}
               max={Math.max(0, chapters.length - 1)}
               value={chapterIdx}
               onChange={(e) => goToChapter(Number(e.target.value))}
-              className="flex-1 accent-[#B14530]"
+              className="flex-1 min-w-[36px] accent-[#B14530]"
             />
-            <span className="tabular-nums shrink-0">
-              {chapterIdx + 1} / {Math.max(1, chapters.length)} ({book.progress}%)
+            <span className="tabular-nums whitespace-nowrap shrink-0">
+              {chapterIdx + 1}/{Math.max(1, chapters.length)} ({book.progress}%)
             </span>
           </div>
 
-          <div className="tabular-nums">{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+          <div className="tabular-nums whitespace-nowrap shrink-0">
+            {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </div>
         </footer>
       )}
 

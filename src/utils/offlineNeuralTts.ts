@@ -152,6 +152,154 @@ interface LoadedSession {
 
 const sessionCache = new Map<string, Promise<LoadedSession>>();
 
+// Serialized ONNX WASM inference queue so background pre-synthesis never collides with active synthesis
+let inferenceQueue: Promise<void> = Promise.resolve();
+function enqueueInference<T>(task: () => Promise<T>): Promise<T> {
+  const next = inferenceQueue.then(task, task);
+  inferenceQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+// Persistent + In-Memory TTS Audio Cache (eliminates re-synthesis lag on repeated or pre-synthesized segments)
+const TTS_AUDIO_CACHE_DB = 'reeden_tts_audio_cache_v1';
+const TTS_AUDIO_CACHE_STORE = 'clips';
+const MAX_MEM_AUDIO_CACHE = 80;
+const MAX_IDB_AUDIO_CACHE = 400;
+const memoryAudioCache = new Map<string, Blob>();
+let ttsCacheDbPromise: Promise<IDBDatabase> | null = null;
+
+function openTtsCacheDb(): Promise<IDBDatabase> {
+  if (ttsCacheDbPromise) return ttsCacheDbPromise;
+  ttsCacheDbPromise = new Promise((resolve, reject) => {
+    try {
+      const req = indexedDB.open(TTS_AUDIO_CACHE_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(TTS_AUDIO_CACHE_STORE)) {
+          const store = db.createObjectStore(TTS_AUDIO_CACHE_STORE, { keyPath: 'key' });
+          store.createIndex('updatedAt', 'updatedAt', { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        ttsCacheDbPromise = null;
+        reject(req.error);
+      };
+    } catch (e) {
+      ttsCacheDbPromise = null;
+      reject(e);
+    }
+  });
+  return ttsCacheDbPromise;
+}
+
+function getMemCachedAudio(key: string): Blob | null {
+  const hit = memoryAudioCache.get(key);
+  if (!hit) return null;
+  // Refresh LRU order
+  memoryAudioCache.delete(key);
+  memoryAudioCache.set(key, hit);
+  return hit;
+}
+
+function setMemCachedAudio(key: string, blob: Blob): void {
+  if (memoryAudioCache.has(key)) memoryAudioCache.delete(key);
+  memoryAudioCache.set(key, blob);
+  if (memoryAudioCache.size > MAX_MEM_AUDIO_CACHE) {
+    const oldestKey = memoryAudioCache.keys().next().value;
+    if (oldestKey !== undefined) memoryAudioCache.delete(oldestKey);
+  }
+}
+
+async function getIdbCachedAudio(key: string): Promise<Blob | null> {
+  try {
+    const db = await openTtsCacheDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(TTS_AUDIO_CACHE_STORE, 'readonly');
+      const req = tx.objectStore(TTS_AUDIO_CACHE_STORE).get(key);
+      req.onsuccess = () => resolve(req.result?.blob || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function setIdbCachedAudio(key: string, blob: Blob): Promise<void> {
+  try {
+    const db = await openTtsCacheDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(TTS_AUDIO_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(TTS_AUDIO_CACHE_STORE);
+      store.put({ key, blob, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    // Prune oldest entries asynchronously when exceeding cap
+    const countTx = db.transaction(TTS_AUDIO_CACHE_STORE, 'readonly');
+    const countReq = countTx.objectStore(TTS_AUDIO_CACHE_STORE).count();
+    countReq.onsuccess = () => {
+      if (countReq.result > MAX_IDB_AUDIO_CACHE) {
+        const pruneTx = db.transaction(TTS_AUDIO_CACHE_STORE, 'readwrite');
+        const idx = pruneTx.objectStore(TTS_AUDIO_CACHE_STORE).index('updatedAt');
+        let toDelete = countReq.result - (MAX_IDB_AUDIO_CACHE - 80);
+        idx.openCursor().onsuccess = (ev) => {
+          const cursor = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+          if (cursor && toDelete > 0) {
+            cursor.delete();
+            toDelete--;
+            cursor.continue();
+          }
+        };
+      }
+    };
+  } catch {
+    // ignore cache write failure
+  }
+}
+
+// Cached Blob URLs for piper_phonemize assets so Huayan never re-fetches 17MB data per sentence
+let piperBlobUrlsPromise: Promise<{ wasmUrl: string; dataUrl: string }> | null = null;
+function getCachedPiperAssetUrls(): Promise<{ wasmUrl: string; dataUrl: string }> {
+  if (piperBlobUrlsPromise) return piperBlobUrlsPromise;
+  piperBlobUrlsPromise = (async () => {
+    const [wasmBuf, dataBuf] = await Promise.all([
+      fetchLocalAssetBuffer('piper_phonemize.wasm'),
+      fetchLocalAssetBuffer('piper_phonemize.data'),
+    ]);
+    return {
+      wasmUrl: URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' })),
+      dataUrl: URL.createObjectURL(new Blob([dataBuf], { type: 'application/octet-stream' })),
+    };
+  })().catch(() => {
+    piperBlobUrlsPromise = null;
+    return {
+      wasmUrl: getBaseAssetUrl('piper_phonemize.wasm'),
+      dataUrl: getBaseAssetUrl('piper_phonemize.data'),
+    };
+  });
+  return piperBlobUrlsPromise;
+}
+
+export async function prewarmNeuralModels(modelIds: string[]): Promise<void> {
+  const unique = Array.from(
+    new Set(modelIds.map((id) => (id === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : id)).filter(Boolean))
+  );
+  for (const id of unique) {
+    try {
+      await getOrLoadNeuralSession(id);
+      if (id === 'zh_CN-huayan-medium') {
+        void getCachedPiperAssetUrls();
+      }
+    } catch {
+      // ignore prewarm failure
+    }
+  }
+}
+
 async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedSession> {
   // Transparently migrate legacy chaowen references to crisp multi-speaker fanchen-C
   const modelId = requestedModelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : requestedModelId;
@@ -431,33 +579,39 @@ function phonemizePinyin(text: string, phonemeIdMap: Record<string, number[]>): 
 
 async function phonemizeEspeak(text: string, espeakVoice: string): Promise<number[]> {
   const input = JSON.stringify([{ text: text.trim() }]);
-  const piperWasm = getBaseAssetUrl('piper_phonemize.wasm');
-  const piperData = getBaseAssetUrl('piper_phonemize.data');
+  const runWithUrls = async (wasmUrl: string, dataUrl: string) =>
+    new Promise<number[]>(async (resolve, reject) => {
+      try {
+        const mod = await createPiperPhonemize({
+          print: (data: string) => {
+            try {
+              resolve(JSON.parse(data).phoneme_ids);
+            } catch (e) {
+              reject(e);
+            }
+          },
+          printErr: (msg: string) => {
+            console.warn('[piper-phonemize]', msg);
+          },
+          locateFile: (url: string) => {
+            if (url.endsWith('.wasm')) return wasmUrl;
+            if (url.endsWith('.data')) return dataUrl;
+            return url;
+          },
+        });
+        mod.callMain(['-l', espeakVoice || 'cmn', '--input', input, '--espeak_data', '/espeak-ng-data']);
+      } catch (err) {
+        reject(err);
+      }
+    });
 
-  return new Promise<number[]>(async (resolve, reject) => {
-    try {
-      const mod = await createPiperPhonemize({
-        print: (data: string) => {
-          try {
-            resolve(JSON.parse(data).phoneme_ids);
-          } catch (e) {
-            reject(e);
-          }
-        },
-        printErr: (msg: string) => {
-          console.warn('[piper-phonemize]', msg);
-        },
-        locateFile: (url: string) => {
-          if (url.endsWith('.wasm')) return piperWasm;
-          if (url.endsWith('.data')) return piperData;
-          return url;
-        },
-      });
-      mod.callMain(['-l', espeakVoice || 'cmn', '--input', input, '--espeak_data', '/espeak-ng-data']);
-    } catch (err) {
-      reject(err);
-    }
-  });
+  const cached = await getCachedPiperAssetUrls();
+  try {
+    return await runWithUrls(cached.wasmUrl, cached.dataUrl);
+  } catch {
+    // Fallback to raw asset URLs if Blob URLs are disallowed by runtime
+    return await runWithUrls(getBaseAssetUrl('piper_phonemize.wasm'), getBaseAssetUrl('piper_phonemize.data'));
+  }
 }
 
 /** High-quality 4-point Catmull-Rom cubic interpolation pitch resampler */
@@ -696,10 +850,31 @@ export async function synthesizeOfflineNeuralWav(params: {
   expressiveness?: number;
   dspProfile?: VoiceDspProfile;
 }): Promise<Blob> {
-  const { kind, config, session } = await getOrLoadNeuralSession(params.modelId);
-  const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
+  const normalizedModelId =
+    params.modelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : params.modelId;
   const effectiveSpeed = Math.max(0.55, Math.min(2.0, params.rateMultiplier));
-  const sentences = splitSentences(params.text);
+  const cleanInput = params.text.trim();
+  const cacheKey = [
+    normalizedModelId,
+    params.speakerId ?? 0,
+    params.pitchRatio.toFixed(3),
+    effectiveSpeed.toFixed(2),
+    params.dspProfile || 'none',
+    cleanInput,
+  ].join('|');
+
+  const memHit = getMemCachedAudio(cacheKey);
+  if (memHit) return memHit;
+
+  const idbHit = await getIdbCachedAudio(cacheKey);
+  if (idbHit) {
+    setMemCachedAudio(cacheKey, idbHit);
+    return idbHit;
+  }
+
+  const { kind, config, session } = await getOrLoadNeuralSession(normalizedModelId);
+  const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
+  const sentences = splitSentences(cleanInput);
   const pcmChunks: Float32Array[] = [];
 
   if (kind === 'fanchen') {
@@ -722,7 +897,7 @@ export async function synthesizeOfflineNeuralWav(params: {
         sid: new ort.Tensor('int64', BigInt64Array.from([BigInt(sid)]), [1]),
       };
 
-      const out = await session.run(feeds);
+      const out = await enqueueInference(() => session.run(feeds));
       const rawPcm = out.y.data as Float32Array;
       const shifted = resamplePitchCubic(rawPcm, params.pitchRatio);
       const shaped = applyVoiceDspProfile(shifted, sampleRate, params.dspProfile || 'none');
@@ -760,7 +935,7 @@ export async function synthesizeOfflineNeuralWav(params: {
         feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(params.speakerId ?? 0)]), [1]);
       }
 
-      const out = await session.run(feeds);
+      const out = await enqueueInference(() => session.run(feeds));
       const rawPcm = out.output.data as Float32Array;
       const shifted = resamplePitchCubic(rawPcm, params.pitchRatio);
       const shaped = applyVoiceDspProfile(shifted, sampleRate, params.dspProfile || 'none');
@@ -776,7 +951,12 @@ export async function synthesizeOfflineNeuralWav(params: {
     merged.set(c, off);
     off += c.length;
   }
-  return pcmToWavBlob(normalizePcm(merged), sampleRate);
+  const wavBlob = pcmToWavBlob(normalizePcm(merged), sampleRate);
+  if (total > 0) {
+    setMemCachedAudio(cacheKey, wavBlob);
+    void setIdbCachedAudio(cacheKey, wavBlob);
+  }
+  return wavBlob;
 }
 
 // Singleton Audio element unlocked synchronously during iOS/Android user tap gesture

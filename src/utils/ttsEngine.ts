@@ -3,6 +3,7 @@ import { mobileAiChat } from './mobileStorage';
 import {
   BundledNeuralModelId,
   playBlobWithSharedAudio,
+  prewarmNeuralModels,
   stopSharedAudio,
   synthesizeOfflineNeuralWav,
   unlockAudioOnUserGesture,
@@ -1261,22 +1262,21 @@ export function stopAllTtsPlayback() {
 
 export { unlockAudioOnUserGesture };
 
-/**
- * Synthesize & play a single segment using configured engine:
- * 1. offline_neural (Pre-bundled 3 HD VITS Mandarin Neural ONNX Models — Chaowen, Huayan, Xiaoya — 100% offline, zero OS robot voice!)
- * 2. azure (Official Azure Speech Neural REST API)
- * 3. openai_http (OpenAI / DeepSeek / Custom HTTP TTS)
- * 4. system (Strict zh-CN Standard Mandarin offline fallback)
- */
-export async function playTtsSegment(
+/** Prewarm all bundled neural models required by upcoming TTS segments */
+export function prewarmTtsModelsForSegments(segments: TtsSegment[]): void {
+  const modelIds = segments.slice(0, 10).map((seg) => getVoicePreset(seg.voicePresetId).neuralModelId);
+  void prewarmNeuralModels(modelIds);
+}
+
+/** Synthesize audio Blob in background ahead of playback (returns null when using system speechSynthesis fallback) */
+export async function prepareTtsSegmentAudio(
   text: string,
   preset: VoicePreset,
   ttsConfig: TtsEngineConfig,
-  rateMultiplier: number,
-  systemVoices: SpeechSynthesisVoice[]
-): Promise<void> {
+  rateMultiplier: number
+): Promise<Blob | null> {
   const cleanText = text.trim();
-  if (!cleanText) return;
+  if (!cleanText) return null;
 
   const ratePct = Math.round((rateMultiplier * preset.rateFactor - 1) * 100);
   const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
@@ -1286,9 +1286,9 @@ export async function playTtsSegment(
       ? 'offline_neural'
       : ttsConfig.provider;
 
-  // 1. Pre-bundled Offline VITS Neural Mandarin Models (Default!)
+  // 1. Pre-bundled Offline VITS Neural Mandarin Models (with Memory + IndexedDB Cache!)
   if (effectiveProvider === 'offline_neural') {
-    const wavBlob = await synthesizeOfflineNeuralWav({
+    return await synthesizeOfflineNeuralWav({
       text: cleanText,
       modelId: preset.neuralModelId,
       speakerId: preset.neuralSpeakerId,
@@ -1297,8 +1297,6 @@ export async function playTtsSegment(
       expressiveness: preset.expressiveness,
       dspProfile: preset.dspProfile,
     });
-    await playBlobWithSharedAudio(wavBlob);
-    return;
   }
 
   // 2. Microsoft Azure Speech TTS
@@ -1314,9 +1312,7 @@ export async function playTtsSegment(
       body: ssml,
     });
     if (res.ok) {
-      const blob = await res.blob();
-      await playBlobWithSharedAudio(blob);
-      return;
+      return await res.blob();
     }
   }
 
@@ -1336,10 +1332,38 @@ export async function playTtsSegment(
       }),
     });
     if (res.ok) {
-      const blob = await res.blob();
-      await playBlobWithSharedAudio(blob);
-      return;
+      return await res.blob();
     }
+  }
+
+  return null;
+}
+
+export async function playPreparedTtsBlob(blob: Blob): Promise<void> {
+  await playBlobWithSharedAudio(blob);
+}
+
+/**
+ * Synthesize & play a single segment using configured engine:
+ * 1. offline_neural (Pre-bundled VITS Mandarin Neural ONNX Models — 100% offline + cached)
+ * 2. azure (Official Azure Speech Neural REST API)
+ * 3. openai_http (OpenAI / DeepSeek / Custom HTTP TTS)
+ * 4. system (Strict zh-CN Standard Mandarin offline fallback)
+ */
+export async function playTtsSegment(
+  text: string,
+  preset: VoicePreset,
+  ttsConfig: TtsEngineConfig,
+  rateMultiplier: number,
+  systemVoices: SpeechSynthesisVoice[]
+): Promise<void> {
+  const cleanText = text.trim();
+  if (!cleanText) return;
+
+  const blob = await prepareTtsSegmentAudio(cleanText, preset, ttsConfig, rateMultiplier);
+  if (blob) {
+    await playPreparedTtsBlob(blob);
+    return;
   }
 
   // 4. Strict zh-CN Standard Mandarin System Fallback (only if explicitly selected)
