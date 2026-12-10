@@ -2,6 +2,7 @@ import { AIConfig, BookCharacterVoice, ChapterItem, TtsEngineConfig } from '../t
 import { mobileAiChat } from './mobileStorage';
 import {
   BundledNeuralModelId,
+  cancelPendingTtsSynthesis,
   playBlobWithSharedAudio,
   prewarmNeuralModels,
   stopSharedAudio,
@@ -35,12 +36,32 @@ export interface VoicePreset {
 export const VOICE_PRESETS: VoicePreset[] = [
   {
     id: 'narrator_warm',
-    label: '女声旁白 · 华妍（温润自然普通话）',
-    labelEn: 'Narrator · Huayan',
+    label: '女声旁白 · 凡尘清雅（温润自然普通话）',
+    labelEn: 'Narrator · Fanchen Warm',
+    roleType: 'narrator',
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 47,
+    neuralPitchRatio: 1.0,
+    expressiveness: 1.0,
+    dspProfile: 'none',
+    pitch: 1.0,
+    edgePitch: '+0Hz',
+    rateFactor: 1.0,
+    lang: 'zh-CN',
+    azureVoice: 'zh-CN-XiaochenNeural',
+    volcVoice: 'BV700_V2_streaming',
+    aliyunVoice: 'zhifeng_emo',
+    pollyVoice: 'Zhiyu',
+    openaiVoice: 'nova',
+  },
+  {
+    id: 'narrator_huayan',
+    label: '女声旁白 · 华妍情感（22kHz 温润故事感）',
+    labelEn: 'Narrator · Huayan Expressive',
     roleType: 'narrator',
     neuralModelId: 'zh_CN-huayan-medium',
     neuralPitchRatio: 1.0,
-    expressiveness: 1.0,
+    expressiveness: 1.08,
     dspProfile: 'none',
     pitch: 1.0,
     edgePitch: '+0Hz',
@@ -80,7 +101,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
     neuralModelId: 'vits-zh-hf-fanchen-C',
     neuralSpeakerId: 58,
     neuralPitchRatio: 1.0,
-    expressiveness: 0.98,
+    expressiveness: 1.05,
     dspProfile: 'none',
     pitch: 0.98,
     edgePitch: '+0Hz',
@@ -138,9 +159,9 @@ export const VOICE_PRESETS: VoicePreset[] = [
     labelEn: 'Gentle Female · Fanchen',
     roleType: 'female',
     neuralModelId: 'vits-zh-hf-fanchen-C',
-    neuralSpeakerId: 47,
+    neuralSpeakerId: 77,
     neuralPitchRatio: 1.0,
-    expressiveness: 0.98,
+    expressiveness: 1.06,
     dspProfile: 'none',
     pitch: 1.04,
     edgePitch: '+0Hz',
@@ -180,7 +201,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
     neuralModelId: 'vits-zh-hf-fanchen-C',
     neuralSpeakerId: 57,
     neuralPitchRatio: 1.01,
-    expressiveness: 1.08,
+    expressiveness: 1.12,
     dspProfile: 'warm_lively',
     pitch: 1.0,
     edgePitch: '-2Hz',
@@ -200,7 +221,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
     neuralModelId: 'vits-zh-hf-fanchen-C',
     neuralSpeakerId: 6,
     neuralPitchRatio: 1.04,
-    expressiveness: 1.04,
+    expressiveness: 1.08,
     dspProfile: 'none',
     pitch: 1.18,
     edgePitch: '+10Hz',
@@ -214,16 +235,17 @@ export const VOICE_PRESETS: VoicePreset[] = [
   },
   {
     id: 'child_cute',
-    label: '可爱小孩 · 华妍童声（童真活泼）',
-    labelEn: 'Cute Child · Huayan Kid',
+    label: '可爱小孩 · 凡尘童声（童真活泼）',
+    labelEn: 'Cute Child · Fanchen Kid',
     roleType: 'child',
-    neuralModelId: 'zh_CN-huayan-medium',
-    neuralPitchRatio: 1.15,
-    expressiveness: 0.72,
+    neuralModelId: 'vits-zh-hf-fanchen-C',
+    neuralSpeakerId: 6,
+    neuralPitchRatio: 1.12,
+    expressiveness: 1.04,
     dspProfile: 'none',
     pitch: 1.24,
     edgePitch: '+14Hz',
-    rateFactor: 1.07,
+    rateFactor: 1.05,
     lang: 'zh-CN',
     azureVoice: 'zh-CN-XiaoshuangNeural',
     volcVoice: 'BV051_streaming',
@@ -239,7 +261,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
     neuralModelId: 'vits-zh-hf-fanchen-C',
     neuralSpeakerId: 69,
     neuralPitchRatio: 0.93,
-    expressiveness: 0.95,
+    expressiveness: 1.02,
     dspProfile: 'elder_male',
     pitch: 0.78,
     edgePitch: '-12Hz',
@@ -259,7 +281,7 @@ export const VOICE_PRESETS: VoicePreset[] = [
     neuralModelId: 'vits-zh-hf-fanchen-C',
     neuralSpeakerId: 80,
     neuralPitchRatio: 0.94,
-    expressiveness: 0.95,
+    expressiveness: 1.02,
     dspProfile: 'elder_female',
     pitch: 0.9,
     edgePitch: '-8Hz',
@@ -1334,11 +1356,12 @@ export function pickStrictMandarinSystemVoice(voices: SpeechSynthesisVoice[]): S
 }
 
 export function stopAllTtsPlayback() {
+  cancelPendingTtsSynthesis();
   window.speechSynthesis?.cancel();
   stopSharedAudio();
 }
 
-export { unlockAudioOnUserGesture };
+export { unlockAudioOnUserGesture, cancelPendingTtsSynthesis };
 
 /** Prewarm all bundled neural models required by upcoming TTS segments */
 export function prewarmTtsModelsForSegments(segments: TtsSegment[]): void {
@@ -1352,7 +1375,8 @@ export async function prepareTtsSegmentAudio(
   preset: VoicePreset,
   ttsConfig: TtsEngineConfig,
   rateMultiplier: number,
-  isDialogue?: boolean
+  isDialogue?: boolean,
+  priority?: 'high' | 'low'
 ): Promise<Blob | null> {
   const cleanText = text.trim();
   if (!cleanText) return null;
@@ -1376,6 +1400,7 @@ export async function prepareTtsSegmentAudio(
       expressiveness: preset.expressiveness,
       dspProfile: preset.dspProfile,
       isDialogue,
+      priority,
     });
   }
 

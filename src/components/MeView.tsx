@@ -1278,7 +1278,7 @@ export const MeView: React.FC<MeViewProps> = ({
             <div className="p-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] space-y-2.5">
               <h2 className="font-semibold text-sm text-[var(--brand)]">一、内置真人神经网络模型（默认免配置 · 离线可用）</h2>
               <p>
-                Reeden 安装包已直接内置 <strong>朝文（纯正男声）</strong> 与 <strong>华妍（高清女声/少女/童声）</strong> 两套高清晰开源 Piper VITS 神经网络中文模型，完全不依赖系统自带机械语音，并通过三次样条变调与稳态声学参数驱动全部 12 种男女老少角色声线。首次点击「试听」需要约 1–2 秒加载神经网络权重到内存，随后即可极速流畅合成。
+                Reeden 安装包已直接内置 <strong>凡尘 187 人多音色中文模型（独立后台线程零卡顿）</strong> 与 <strong>华妍 22kHz 情感女声模型</strong> 两套高清晰开源 VITS 神经网络中文模型，搭载 7 种中文情绪韵律识别、句尾语调曲线与广播级人声母带处理，完全不依赖系统自带机械语音，支持全部男女老少角色声线与持久本地语音缓存。
               </p>
               <p>
                 <strong>导入更多外部离线语音包</strong>：你可以前往 <code>https://hf-mirror.com/rhasspy/piper-voices/tree/main/zh/zh_CN</code> 下载任意其它 <code>.onnx</code> 模型及同名 <code>.onnx.json</code> 配置文件，在上一页点击「导入外部神经网络语音包」同时选中这两个文件即可导入。

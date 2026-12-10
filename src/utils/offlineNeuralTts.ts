@@ -2,6 +2,17 @@
 import createPiperPhonemizeImport from '@diffusionstudio/piper-wasm';
 import * as ort from 'onnxruntime-web/wasm';
 import { pinyin } from 'pinyin-pro';
+import {
+  analyzeSentenceProsody,
+  encodePcmToWavBuffer,
+  normalizePcm,
+  phonemizeFanchenBopomofo,
+  postProcessSentencePcm,
+  splitSentences,
+  VoiceDspProfile,
+} from './ttsDspShared';
+
+export type { VoiceDspProfile };
 
 const createPiperPhonemize: any =
   typeof createPiperPhonemizeImport === 'function'
@@ -14,14 +25,6 @@ export type BundledNeuralModelId =
   | 'zh_CN-chaowen-medium'
   | string;
 
-export type VoiceDspProfile =
-  | 'none'
-  | 'deep_male'
-  | 'cool_mature'
-  | 'warm_lively'
-  | 'elder_male'
-  | 'elder_female';
-
 export interface NeuralModelMeta {
   id: string;
   name: string;
@@ -32,14 +35,14 @@ export interface NeuralModelMeta {
 export const BUNDLED_NEURAL_MODELS: NeuralModelMeta[] = [
   {
     id: 'vits-zh-hf-fanchen-C',
-    name: '凡尘 · 187人多音色中文神经网络模型（高清男女声库）',
-    desc: '内置 116MB 187位真实中文发音人 VITS 神经网络模型（覆盖清晰男声旁白、青年男、大叔、少年、御姐女、热心妇女、甜美少女、老爷爷/老婆婆基底）',
+    name: '凡尘 · 187人多音色中文神经网络模型（独立后台线程零卡顿）',
+    desc: '内置 116MB 187位真实中文发音人 VITS 神经网络模型（全部 12 种角色共用单模型，独立线程推理零卡顿、情感韵律增强）',
     bundled: true,
   },
   {
     id: 'zh_CN-huayan-medium',
-    name: '华妍 · 普通话真人女声与童声模型（22kHz 温润清晰版）',
-    desc: '内置 60MB VITS 神经网络离线女声模型（覆盖温润女声旁白与活泼童声）',
+    name: '华妍 · 普通话真人女声备份模型（22kHz）',
+    desc: '内置 60MB VITS 神经网络离线女声模型（可在任意角色下拉中手动选用）',
     bundled: true,
   },
 ];
@@ -116,6 +119,10 @@ export async function deleteCustomOnnxModel(id: string): Promise<void> {
   });
 }
 
+function getWasmBaseUrl(): string {
+  return new URL('./piper-wasm/', window.location.href).toString();
+}
+
 function getBaseAssetUrl(fileName: string): string {
   return new URL(`./piper-wasm/${fileName}`, window.location.href).toString();
 }
@@ -152,8 +159,10 @@ interface LoadedSession {
 
 const sessionCache = new Map<string, Promise<LoadedSession>>();
 
-// Serialized ONNX WASM inference queue so background pre-synthesis never collides with active synthesis
+// Main-thread fallback serialized queue + epoch cancellation
 let inferenceQueue: Promise<void> = Promise.resolve();
+let synthesisEpoch = 0;
+
 function enqueueInference<T>(task: () => Promise<T>): Promise<T> {
   const next = inferenceQueue.then(task, task);
   inferenceQueue = next.then(
@@ -163,7 +172,7 @@ function enqueueInference<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-// Persistent + In-Memory TTS Audio Cache (eliminates re-synthesis lag on repeated or pre-synthesized segments)
+// Persistent + In-Memory TTS Audio Cache
 const TTS_AUDIO_CACHE_DB = 'reeden_tts_audio_cache_v1';
 const TTS_AUDIO_CACHE_STORE = 'clips';
 const MAX_MEM_AUDIO_CACHE = 80;
@@ -199,7 +208,6 @@ function openTtsCacheDb(): Promise<IDBDatabase> {
 function getMemCachedAudio(key: string): Blob | null {
   const hit = memoryAudioCache.get(key);
   if (!hit) return null;
-  // Refresh LRU order
   memoryAudioCache.delete(key);
   memoryAudioCache.set(key, hit);
   return hit;
@@ -238,7 +246,6 @@ async function setIdbCachedAudio(key: string, blob: Blob): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
-    // Prune oldest entries asynchronously when exceeding cap
     const countTx = db.transaction(TTS_AUDIO_CACHE_STORE, 'readonly');
     const countReq = countTx.objectStore(TTS_AUDIO_CACHE_STORE).count();
     countReq.onsuccess = () => {
@@ -261,7 +268,89 @@ async function setIdbCachedAudio(key: string, blob: Blob): Promise<void> {
   }
 }
 
-// Cached Blob URLs for piper_phonemize assets so Huayan never re-fetches 17MB data per sentence
+// Background Web Worker TTS Engine (zero main-thread freeze on iOS/Android/Desktop!)
+let ttsWorkerInstance: Worker | null = null;
+let workerFailed = false;
+let workerJobSeq = 0;
+const workerPendingJobs = new Map<
+  string,
+  { resolve: (blob: Blob | null) => void; reject: (err: Error) => void }
+>();
+
+function getOrCreateTtsWorker(): Worker | null {
+  if (workerFailed || typeof Worker === 'undefined') return null;
+  // Electron file:// protocol cannot spawn module Workers cleanly without preload, so use main-thread fallback there
+  if (window.location.protocol === 'file:') return null;
+  if (ttsWorkerInstance) return ttsWorkerInstance;
+
+  try {
+    const w = new Worker(new URL('./ttsWorker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (ev: MessageEvent<any>) => {
+      const data = ev.data;
+      if (!data || data.type !== 'result') return;
+      const pending = workerPendingJobs.get(data.id);
+      if (!pending) return;
+      workerPendingJobs.delete(data.id);
+      if (data.cancelled) {
+        pending.resolve(null);
+      } else if (data.error) {
+        pending.reject(new Error(data.error));
+      } else if (data.wavBuffer) {
+        pending.resolve(new Blob([data.wavBuffer], { type: 'audio/wav' }));
+      } else {
+        pending.resolve(null);
+      }
+    };
+    w.onerror = () => {
+      workerFailed = true;
+      ttsWorkerInstance = null;
+      for (const [id, pending] of workerPendingJobs.entries()) {
+        workerPendingJobs.delete(id);
+        pending.reject(new Error('TTS worker failed'));
+      }
+    };
+    ttsWorkerInstance = w;
+    return w;
+  } catch {
+    workerFailed = true;
+    return null;
+  }
+}
+
+function runInTtsWorker(params: {
+  text: string;
+  speakerId: number;
+  rateMultiplier: number;
+  pitchRatio: number;
+  expressiveness: number;
+  dspProfile: VoiceDspProfile;
+  isDialogue: boolean;
+  priority: 'high' | 'low';
+}): Promise<Blob | null> {
+  const worker = getOrCreateTtsWorker();
+  if (!worker) return Promise.reject(new Error('No worker'));
+  const id = `job_${++workerJobSeq}`;
+  return new Promise((resolve, reject) => {
+    workerPendingJobs.set(id, { resolve, reject });
+    worker.postMessage({
+      type: 'synthesize',
+      id,
+      wasmBaseUrl: getWasmBaseUrl(),
+      ...params,
+    });
+  });
+}
+
+/** Immediately drop queued background pre-synthesis jobs so "从此听" / "试听" starts instantaneously */
+export function cancelPendingTtsSynthesis(): void {
+  synthesisEpoch += 1;
+  const worker = ttsWorkerInstance;
+  if (worker) {
+    worker.postMessage({ type: 'cancelPending' });
+  }
+}
+
+// Cached Blob URLs for piper_phonemize assets (used only when Huayan or custom espeak model is selected)
 let piperBlobUrlsPromise: Promise<{ wasmUrl: string; dataUrl: string }> | null = null;
 function getCachedPiperAssetUrls(): Promise<{ wasmUrl: string; dataUrl: string }> {
   if (piperBlobUrlsPromise) return piperBlobUrlsPromise;
@@ -290,6 +379,13 @@ export async function prewarmNeuralModels(modelIds: string[]): Promise<void> {
   );
   for (const id of unique) {
     try {
+      if (id === 'vits-zh-hf-fanchen-C') {
+        const worker = getOrCreateTtsWorker();
+        if (worker) {
+          worker.postMessage({ type: 'prewarm', wasmBaseUrl: getWasmBaseUrl() });
+          continue;
+        }
+      }
       await getOrLoadNeuralSession(id);
       if (id === 'zh_CN-huayan-medium') {
         void getCachedPiperAssetUrls();
@@ -301,7 +397,6 @@ export async function prewarmNeuralModels(modelIds: string[]): Promise<void> {
 }
 
 async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedSession> {
-  // Transparently migrate legacy chaowen references to crisp multi-speaker fanchen-C
   const modelId = requestedModelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : requestedModelId;
 
   if (sessionCache.has(modelId)) {
@@ -313,7 +408,7 @@ async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedS
         typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated
           ? Math.min(4, navigator.hardwareConcurrency || 1)
           : 1;
-      ort.env.wasm.wasmPaths = new URL('./piper-wasm/', window.location.href).toString();
+      ort.env.wasm.wasmPaths = getWasmBaseUrl();
     }
 
     if (modelId === 'vits-zh-hf-fanchen-C') {
@@ -325,7 +420,7 @@ async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedS
         kind: 'fanchen',
         config: {
           audio: { sample_rate: 16000 },
-          inference: { noise_scale: 0.52, length_scale: 1.0, noise_w: 0.65 },
+          inference: { noise_scale: 0.68, length_scale: 1.2, noise_w: 0.82 },
         },
         session,
       };
@@ -370,172 +465,6 @@ const DIGIT_ZH: Record<string, string> = {
   '8': '八',
   '9': '九',
 };
-
-/** Exact token table for vits-zh-hf-fanchen-C (50 Bopomofo + Chinese punctuation tokens) */
-const FANCHEN_TOKEN_MAP: Record<string, number> = {
-  _: 0,
-  '，': 1,
-  '。': 2,
-  '！': 3,
-  '？': 4,
-  '—': 5,
-  '…': 6,
-  ㄅ: 7,
-  ㄆ: 8,
-  ㄇ: 9,
-  ㄈ: 10,
-  ㄉ: 11,
-  ㄊ: 12,
-  ㄋ: 13,
-  ㄌ: 14,
-  ㄍ: 15,
-  ㄎ: 16,
-  ㄏ: 17,
-  ㄐ: 18,
-  ㄑ: 19,
-  ㄒ: 20,
-  ㄓ: 21,
-  ㄔ: 22,
-  ㄕ: 23,
-  ㄖ: 24,
-  ㄗ: 25,
-  ㄘ: 26,
-  ㄙ: 27,
-  ㄚ: 28,
-  ㄛ: 29,
-  ㄜ: 30,
-  ㄝ: 31,
-  ㄞ: 32,
-  ㄟ: 33,
-  ㄠ: 34,
-  ㄡ: 35,
-  ㄢ: 36,
-  ㄣ: 37,
-  ㄤ: 38,
-  ㄥ: 39,
-  ㄦ: 40,
-  ㄧ: 41,
-  ㄨ: 42,
-  ㄩ: 43,
-  'ˉ': 44,
-  'ˊ': 45,
-  'ˇ': 46,
-  'ˋ': 47,
-  '˙': 48,
-  ' ': 49,
-};
-
-const INIT_TO_BOPO: Record<string, string> = {
-  b: 'ㄅ', p: 'ㄆ', m: 'ㄇ', f: 'ㄈ',
-  d: 'ㄉ', t: 'ㄊ', n: 'ㄋ', l: 'ㄌ',
-  g: 'ㄍ', k: 'ㄎ', h: 'ㄏ',
-  j: 'ㄐ', q: 'ㄑ', x: 'ㄒ',
-  zh: 'ㄓ', ch: 'ㄔ', sh: 'ㄕ', r: 'ㄖ',
-  z: 'ㄗ', c: 'ㄘ', s: 'ㄙ',
-};
-
-const FINAL_TO_BOPO: Record<string, string[]> = {
-  a: ['ㄚ'], o: ['ㄛ'], e: ['ㄜ'], ai: ['ㄞ'], ei: ['ㄟ'], ao: ['ㄠ'], ou: ['ㄡ'],
-  an: ['ㄢ'], en: ['ㄣ'], ang: ['ㄤ'], eng: ['ㄥ'], er: ['ㄦ'],
-  i: ['ㄧ'], ia: ['ㄧ', 'ㄚ'], ie: ['ㄧ', 'ㄝ'], iao: ['ㄧ', 'ㄠ'], iu: ['ㄧ', 'ㄡ'],
-  ian: ['ㄧ', 'ㄢ'], in: ['ㄧ', 'ㄣ'], iang: ['ㄧ', 'ㄤ'], ing: ['ㄧ', 'ㄥ'], iong: ['ㄩ', 'ㄥ'],
-  u: ['ㄨ'], ua: ['ㄨ', 'ㄚ'], uo: ['ㄨ', 'ㄛ'], uai: ['ㄨ', 'ㄞ'], ui: ['ㄨ', 'ㄟ'],
-  uan: ['ㄨ', 'ㄢ'], un: ['ㄨ', 'ㄣ'], uang: ['ㄨ', 'ㄤ'], ong: ['ㄨ', 'ㄥ'], ueng: ['ㄨ', 'ㄥ'],
-  v: ['ㄩ'], ve: ['ㄩ', 'ㄝ'], ue: ['ㄩ', 'ㄝ'], van: ['ㄩ', 'ㄢ'], vn: ['ㄩ', 'ㄣ'],
-};
-
-const TONE_TO_BOPO: Record<number, string> = {
-  1: 'ˉ',
-  2: 'ˊ',
-  3: 'ˇ',
-  4: 'ˋ',
-  5: '˙',
-  0: '˙',
-};
-
-/** Context-aware Pinyin-to-Bopomofo tokenizer for vits-zh-hf-fanchen-C (add_blank = 1) */
-function phonemizeFanchenBopomofo(text: string): number[] {
-  const normalized = text
-    .trim()
-    .replace(/[0-9]/g, (d) => DIGIT_ZH[d] || d)
-    .replace(/[,、：；:;]/g, '，')
-    .replace(/[.]/g, '。')
-    .replace(/[!]/g, '！')
-    .replace(/[?]/g, '？');
-
-  const raw: number[] = [];
-  const items = pinyin(normalized, { type: 'all', toneType: 'num', v: true });
-
-  for (const it of items) {
-    if (!it.isZh) {
-      const id = FANCHEN_TOKEN_MAP[it.origin];
-      if (id !== undefined) raw.push(id);
-      continue;
-    }
-
-    let init = it.initial || '';
-    let fin = (it.final || '').replace(/[0-5]$/, '').replace(/ü/g, 'v');
-    const toneSym = TONE_TO_BOPO[it.num] || 'ˉ';
-
-    if (init === 'y') {
-      init = '';
-      if (fin === 'u') fin = 'v';
-      else if (fin === 'ue') fin = 've';
-      else if (fin === 'uan') fin = 'van';
-      else if (fin === 'un') fin = 'vn';
-      else if (fin === 'ou') fin = 'iu';
-      else if (fin === 'a') fin = 'ia';
-      else if (fin === 'e') fin = 'ie';
-      else if (fin === 'ao') fin = 'iao';
-      else if (fin === 'an') fin = 'ian';
-      else if (fin === 'ang') fin = 'iang';
-      else if (fin === 'ong') fin = 'iong';
-    } else if (init === 'w') {
-      init = '';
-      if (fin === 'a') fin = 'ua';
-      else if (fin === 'o') fin = 'uo';
-      else if (fin === 'ai') fin = 'uai';
-      else if (fin === 'ei') fin = 'ui';
-      else if (fin === 'an') fin = 'uan';
-      else if (fin === 'en') fin = 'un';
-      else if (fin === 'ang') fin = 'uang';
-      else if (fin === 'eng') fin = 'ueng';
-    } else if ((init === 'j' || init === 'q' || init === 'x') && fin.startsWith('u')) {
-      if (fin === 'u') fin = 'v';
-      else if (fin === 'ue') fin = 've';
-      else if (fin === 'uan') fin = 'van';
-      else if (fin === 'un') fin = 'vn';
-    }
-
-    const isApical =
-      (init === 'zh' || init === 'ch' || init === 'sh' || init === 'r' || init === 'z' || init === 'c' || init === 's') &&
-      fin === 'i';
-
-    if (init && INIT_TO_BOPO[init]) {
-      raw.push(FANCHEN_TOKEN_MAP[INIT_TO_BOPO[init]]);
-    }
-    if (!isApical && FINAL_TO_BOPO[fin]) {
-      for (const sym of FINAL_TO_BOPO[fin]) {
-        raw.push(FANCHEN_TOKEN_MAP[sym]);
-      }
-    }
-    raw.push(FANCHEN_TOKEN_MAP[toneSym]);
-  }
-
-  if (raw.length === 0) return [];
-  // Ensure clean trailing stop punctuation so VITS finishes cleanly without tail artifacts
-  const last = raw[raw.length - 1];
-  if (last !== 2 && last !== 3 && last !== 4) {
-    raw.push(2); // '。'
-  }
-
-  // Intersperse blank token (0) as required by add_blank = 1
-  const out: number[] = [0];
-  for (const id of raw) {
-    out.push(id, 0);
-  }
-  return out;
-}
 
 /** Exact Pinyin Initial + Final + Tone tokenizer for custom Piper `phoneme_type: "pinyin"` models */
 function phonemizePinyin(text: string, phonemeIdMap: Record<string, number[]>): number[] {
@@ -609,279 +538,8 @@ async function phonemizeEspeak(text: string, espeakVoice: string): Promise<numbe
   try {
     return await runWithUrls(cached.wasmUrl, cached.dataUrl);
   } catch {
-    // Fallback to raw asset URLs if Blob URLs are disallowed by runtime
     return await runWithUrls(getBaseAssetUrl('piper_phonemize.wasm'), getBaseAssetUrl('piper_phonemize.data'));
   }
-}
-
-/** High-quality 4-point Catmull-Rom cubic interpolation pitch resampler */
-function resamplePitchCubic(pcm: Float32Array, pitchRatio: number): Float32Array {
-  if (Math.abs(pitchRatio - 1.0) < 0.008) return pcm;
-  const n = pcm.length;
-  const outLen = Math.max(1, Math.floor(n / pitchRatio));
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const pos = i * pitchRatio;
-    const i1 = Math.floor(pos);
-    const t = pos - i1;
-    const p0 = pcm[Math.max(0, i1 - 1)];
-    const p1 = pcm[Math.min(n - 1, i1)];
-    const p2 = pcm[Math.min(n - 1, i1 + 1)];
-    const p3 = pcm[Math.min(n - 1, i1 + 2)];
-    const a0 = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
-    const a1 = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
-    const a2 = -0.5 * p0 + 0.5 * p2;
-    const a3 = p1;
-    out[i] = ((a0 * t + a1) * t + a2) * t + a3;
-  }
-  return out;
-}
-
-/** Standard RBJ Audio EQ Biquad Filter */
-function applyBiquad(
-  pcm: Float32Array,
-  sr: number,
-  type: 'highpass' | 'peaking' | 'highshelf' | 'bandpass',
-  freq: number,
-  Q: number,
-  gainDb = 0
-): Float32Array {
-  const w0 = (2 * Math.PI * Math.min(freq, sr * 0.45)) / sr;
-  const cosW = Math.cos(w0);
-  const sinW = Math.sin(w0);
-  const alpha = sinW / (2 * Q);
-  const A = Math.pow(10, gainDb / 40);
-
-  let b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
-  if (type === 'highpass') {
-    b0 = (1 + cosW) / 2;
-    b1 = -(1 + cosW);
-    b2 = (1 + cosW) / 2;
-    a0 = 1 + alpha;
-    a1 = -2 * cosW;
-    a2 = 1 - alpha;
-  } else if (type === 'peaking') {
-    b0 = 1 + alpha * A;
-    b1 = -2 * cosW;
-    b2 = 1 - alpha * A;
-    a0 = 1 + alpha / A;
-    a1 = -2 * cosW;
-    a2 = 1 - alpha / A;
-  } else if (type === 'highshelf') {
-    const sqA = Math.sqrt(A);
-    b0 = A * (A + 1 + (A - 1) * cosW + 2 * sqA * alpha);
-    b1 = -2 * A * (A - 1 + (A + 1) * cosW);
-    b2 = A * (A + 1 + (A - 1) * cosW - 2 * sqA * alpha);
-    a0 = A + 1 - (A - 1) * cosW + 2 * sqA * alpha;
-    a1 = 2 * (A - 1 - (A + 1) * cosW);
-    a2 = A + 1 - (A - 1) * cosW - 2 * sqA * alpha;
-  } else if (type === 'bandpass') {
-    b0 = alpha;
-    b1 = 0;
-    b2 = -alpha;
-    a0 = 1 + alpha;
-    a1 = -2 * cosW;
-    a2 = 1 - alpha;
-  }
-
-  const nb0 = b0 / a0, nb1 = b1 / a0, nb2 = b2 / a0;
-  const na1 = a1 / a0, na2 = a2 / a0;
-
-  const out = new Float32Array(pcm.length);
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-  for (let i = 0; i < pcm.length; i++) {
-    const x0 = pcm[i];
-    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
-    out[i] = y0;
-    x2 = x1; x1 = x0;
-    y2 = y1; y1 = y0;
-  }
-  return out;
-}
-
-/**
- * Studio-grade Vocal Timbre & Presbyphonia (Realistic Vocal Aging) DSP:
- * - elder_male / elder_female: Adds realistic micro-jitter (5.2Hz+7.1Hz tremor), micro-shimmer,
- *   mid-high vocal cord raspiness (1.2-3.4kHz asymmetric saturation), envelope-tracked breathiness,
- *   and anti-muffle EQ (cuts boxy 450Hz mud & boosts 2.8kHz/5kHz presence) so elders sound genuinely
- *   aged and weathered — NEVER muffled!
- * - cool_mature (御姐): Crisp, poised articulation with gentle low-mid warmth & clean high-mid presence.
- * - warm_lively (热心妇女): Bright, forward midrange resonance for an enthusiastic, grounded timbre.
- * - deep_male (大叔/霸总): Rich chest resonance (190Hz) + crisp consonant presence (2.8kHz).
- */
-function applyVoiceDspProfile(pcm: Float32Array, sr: number, profile: VoiceDspProfile): Float32Array {
-  if (!profile || profile === 'none') return pcm;
-
-  if (profile === 'deep_male') {
-    let y = applyBiquad(pcm, sr, 'highpass', 75, 0.7);
-    y = applyBiquad(y, sr, 'peaking', 190, 1.1, 2.8);
-    y = applyBiquad(y, sr, 'peaking', 2800, 1.2, 2.2);
-    return y;
-  }
-
-  if (profile === 'cool_mature') {
-    let y = applyBiquad(pcm, sr, 'highpass', 95, 0.7);
-    y = applyBiquad(y, sr, 'peaking', 260, 1.2, 1.5);
-    y = applyBiquad(y, sr, 'peaking', 650, 1.4, -2.0);
-    y = applyBiquad(y, sr, 'highshelf', 3800, 0.8, 2.5);
-    return y;
-  }
-
-  if (profile === 'warm_lively') {
-    let y = applyBiquad(pcm, sr, 'highpass', 110, 0.7);
-    y = applyBiquad(y, sr, 'peaking', 1200, 1.1, 2.8);
-    y = applyBiquad(y, sr, 'peaking', 2600, 1.2, 1.8);
-    return y;
-  }
-
-  if (profile === 'elder_male' || profile === 'elder_female') {
-    const isMale = profile === 'elder_male';
-    const n = pcm.length;
-
-    // 1. Clean Micro-Jitter (gentle dual-sine vocal cord tremor, zero noise)
-    const jittered = new Float32Array(n);
-    const maxDelay = Math.ceil(sr * 0.0012);
-    const depth = sr * (isMale ? 0.00024 : 0.00026);
-    const f1 = isMale ? 4.8 : 5.4;
-    const f2 = isMale ? 6.5 : 7.3;
-    for (let i = 0; i < n; i++) {
-      const t = i / sr;
-      const mod = 0.6 * Math.sin(2 * Math.PI * f1 * t) + 0.4 * Math.sin(2 * Math.PI * f2 * t + 1.3);
-      const readPos = i - maxDelay * 0.5 + mod * depth;
-      const idx = Math.floor(readPos);
-      const frac = readPos - idx;
-      const s0 = idx >= 0 && idx < n ? pcm[idx] : 0;
-      const s1 = idx + 1 >= 0 && idx + 1 < n ? pcm[idx + 1] : 0;
-      jittered[i] = s0 + (s1 - s0) * frac;
-    }
-
-    // 2. Clean Micro-Shimmer (pure sine amplitude flutter — zero sand/hourglass noise or tanh distortion)
-    const aged = new Float32Array(n);
-    const shimmerDepth = isMale ? 0.045 : 0.05;
-    for (let i = 0; i < n; i++) {
-      const t = i / sr;
-      const shimmer =
-        1.0 -
-        shimmerDepth * (0.5 + 0.3 * Math.sin(2 * Math.PI * 7.8 * t) + 0.2 * Math.sin(2 * Math.PI * 12.1 * t));
-      aged[i] = jittered[i] * shimmer;
-    }
-
-    // 3. Clean Elder Formant EQ: warm chest resonance (male) + anti-muffle 440Hz cut + crisp articulation
-    let eq = applyBiquad(aged, sr, 'highpass', isMale ? 85 : 115, 0.75);
-    if (isMale) {
-      eq = applyBiquad(eq, sr, 'peaking', 180, 1.0, 1.8);
-    }
-    eq = applyBiquad(eq, sr, 'peaking', 440, 1.15, -2.8);
-    eq = applyBiquad(eq, sr, 'peaking', isMale ? 2500 : 2900, 1.1, 2.2);
-    return eq;
-  }
-
-  return pcm;
-}
-
-/** Gentle peak normalization to -1dB for clean, consistent listening volume */
-function normalizePcm(pcm: Float32Array): Float32Array {
-  let peak = 0;
-  for (let i = 0; i < pcm.length; i++) {
-    const a = Math.abs(pcm[i]);
-    if (a > peak) peak = a;
-  }
-  if (peak > 0.01) {
-    const target = 0.88;
-    const gain = Math.min(2.4, target / peak);
-    if (peak > 0.95 || peak < 0.8) {
-      for (let i = 0; i < pcm.length; i++) {
-        pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
-      }
-    }
-  }
-  return pcm;
-}
-
-function pcmToWavBlob(pcm: Float32Array, sampleRate: number): Blob {
-  const len = pcm.length;
-  const view = new DataView(new ArrayBuffer(44 + len * 2));
-  view.setUint32(0, 0x52494646, false); // "RIFF"
-  view.setUint32(4, 36 + len * 2, true);
-  view.setUint32(8, 0x57415645, false); // "WAVE"
-  view.setUint32(12, 0x666d7420, false); // "fmt "
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  view.setUint32(36, 0x64617461, false); // "data"
-  view.setUint32(40, len * 2, true);
-  let p = 44;
-  for (let i = 0; i < len; i++) {
-    const s = Math.max(-1, Math.min(1, pcm[i]));
-    view.setInt16(p, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-    p += 2;
-  }
-  return new Blob([view.buffer], { type: 'audio/wav' });
-}
-
-function splitSentences(text: string): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  const parts = clean.match(/[^。！？；.!?\n]+[。！？；.!?]*/g) || [clean];
-  const chunks: string[] = [];
-  let cur = '';
-  for (const s of parts) {
-    if ((cur + s).length > 95 && cur) {
-      chunks.push(cur);
-      cur = s;
-    } else {
-      cur += s;
-    }
-  }
-  if (cur.trim()) chunks.push(cur.trim());
-  return chunks;
-}
-
-/** Smooth 18ms tail fade-out so sentences never end with an abrupt click */
-function applySmoothTailFade(pcm: Float32Array, sr: number): Float32Array {
-  const fadeSamples = Math.min(Math.floor(sr * 0.018), Math.floor(pcm.length * 0.15));
-  if (fadeSamples <= 1) return pcm;
-  const start = pcm.length - fadeSamples;
-  for (let i = 0; i < fadeSamples; i++) {
-    pcm[start + i] *= 1 - i / fadeSamples;
-  }
-  return pcm;
-}
-
-/** Sentence-level emotion & prosody analyzer for natural audiobook expression */
-function analyzeSentenceProsody(sent: string, isDialogue?: boolean) {
-  const s = sent.trim();
-  const hasExclaim = /[！!]$/.test(s) || /[！!]/.test(s);
-  const hasQuestion = /[？?]$/.test(s) || /[？?]/.test(s);
-  const hasPause = /……|…|——/.test(s);
-
-  let noiseBoost = isDialogue ? 0.08 : 0.0;
-  let noiseWBoost = isDialogue ? 0.06 : 0.0;
-  let speedScale = 1.0;
-  let pitchScale = 1.0;
-  let pauseSec = 0.14;
-
-  if (hasExclaim) {
-    noiseBoost += 0.1;
-    noiseWBoost += 0.08;
-    speedScale = 1.05;
-    pitchScale = 1.02;
-    pauseSec = 0.18;
-  } else if (hasQuestion) {
-    noiseBoost += 0.08;
-    noiseWBoost += 0.08;
-    pitchScale = 1.01;
-    pauseSec = 0.18;
-  } else if (hasPause) {
-    speedScale = 0.9;
-    pauseSec = 0.23;
-  }
-
-  return { noiseBoost, noiseWBoost, speedScale, pitchScale, pauseSec };
 }
 
 export async function synthesizeOfflineNeuralWav(params: {
@@ -893,12 +551,14 @@ export async function synthesizeOfflineNeuralWav(params: {
   expressiveness?: number;
   dspProfile?: VoiceDspProfile;
   isDialogue?: boolean;
+  priority?: 'high' | 'low';
 }): Promise<Blob> {
   const normalizedModelId =
     params.modelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : params.modelId;
   const effectiveSpeed = Math.max(0.4, Math.min(2.0, params.rateMultiplier));
   const cleanInput = params.text.trim();
   const cacheKey = [
+    'v2',
     normalizedModelId,
     params.speakerId ?? 0,
     params.pitchRatio.toFixed(3),
@@ -917,6 +577,35 @@ export async function synthesizeOfflineNeuralWav(params: {
     return idbHit;
   }
 
+  // Primary Path: Offload Fanchen-187 inference completely to background Web Worker (0ms UI block!)
+  if (normalizedModelId === 'vits-zh-hf-fanchen-C' && getOrCreateTtsWorker()) {
+    try {
+      const workerBlob = await runInTtsWorker({
+        text: cleanInput,
+        speakerId: params.speakerId ?? 60,
+        rateMultiplier: effectiveSpeed,
+        pitchRatio: params.pitchRatio,
+        expressiveness: params.expressiveness ?? 1.0,
+        dspProfile: params.dspProfile || 'none',
+        isDialogue: Boolean(params.isDialogue),
+        priority: params.priority || 'high',
+      });
+      if (workerBlob && workerBlob.size > 44) {
+        setMemCachedAudio(cacheKey, workerBlob);
+        void setIdbCachedAudio(cacheKey, workerBlob);
+        return workerBlob;
+      }
+      if (workerBlob === null) {
+        // Cancelled by a newer high-priority request
+        return new Blob([], { type: 'audio/wav' });
+      }
+    } catch {
+      // Fall through cleanly to main-thread inference if worker fails
+    }
+  }
+
+  // Main-thread fallback (Electron file:// or Huayan/custom model) with yield between sentences
+  const myEpoch = synthesisEpoch;
   const { kind, config, session } = await getOrLoadNeuralSession(normalizedModelId);
   const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
   const sentences = splitSentences(cleanInput);
@@ -924,20 +613,22 @@ export async function synthesizeOfflineNeuralWav(params: {
 
   if (kind === 'fanchen') {
     const sid = params.speakerId ?? 60;
-    // Calibrated audiobook baseline speed (1.20 => ~190 chars/min at 1.0x, genuinely slow & clear at 0.6x)
     const baseLength = 1.2;
-    const baseNoise = Math.min(0.74, 0.68 * (params.expressiveness ?? 1.0));
-    const baseNoiseW = 0.82;
+    const baseNoise = Math.min(0.76, 0.7 * (params.expressiveness ?? 1.0));
+    const baseNoiseW = 0.85;
 
     for (const sent of sentences) {
+      if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
+        return new Blob([], { type: 'audio/wav' });
+      }
       const tokenIds = phonemizeFanchenBopomofo(sent);
       if (tokenIds.length === 0) continue;
 
       const prosody = analyzeSentenceProsody(sent, params.isDialogue);
       const sentPitch = params.pitchRatio * prosody.pitchScale;
       const lengthScale = (baseLength / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-      const noiseScale = Math.min(0.84, baseNoise + prosody.noiseBoost);
-      const noiseScaleW = Math.min(0.92, baseNoiseW + prosody.noiseWBoost);
+      const noiseScale = Math.min(0.88, baseNoise + prosody.noiseBoost);
+      const noiseScaleW = Math.min(0.95, baseNoiseW + prosody.noiseWBoost);
 
       const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
       const feeds: Record<string, ort.Tensor> = {
@@ -951,10 +642,11 @@ export async function synthesizeOfflineNeuralWav(params: {
 
       const out = await enqueueInference(() => session.run(feeds));
       const rawPcm = out.y.data as Float32Array;
-      const shifted = resamplePitchCubic(rawPcm, sentPitch);
-      const shaped = applyVoiceDspProfile(shifted, sampleRate, params.dspProfile || 'none');
-      pcmChunks.push(applySmoothTailFade(shaped, sampleRate));
+      pcmChunks.push(
+        postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
+      );
       pcmChunks.push(new Float32Array(Math.floor(sampleRate * prosody.pauseSec)));
+      await new Promise((r) => window.setTimeout(r, 0));
     }
   } else {
     const espeakVoice: string = config.espeak?.voice || 'cmn';
@@ -964,11 +656,14 @@ export async function synthesizeOfflineNeuralWav(params: {
     const isPinyinModel = config.phoneme_type === 'pinyin';
 
     const baseNoise = isPinyinModel
-      ? Math.min(0.58, baseNoiseCfg * (params.expressiveness ?? 0.88))
-      : Math.min(0.62, baseNoiseCfg * (params.expressiveness ?? 0.92));
-    const baseNoiseW = isPinyinModel ? Math.min(0.45, baseNoiseWCfg * 0.92) : Math.min(0.72, baseNoiseWCfg * 0.9);
+      ? Math.min(0.68, baseNoiseCfg * (params.expressiveness ?? 1.0))
+      : Math.min(0.7, baseNoiseCfg * (params.expressiveness ?? 1.02));
+    const baseNoiseW = isPinyinModel ? Math.min(0.55, baseNoiseWCfg * 0.95) : Math.min(0.8, baseNoiseWCfg * 0.96);
 
     for (const sent of sentences) {
+      if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
+        return new Blob([], { type: 'audio/wav' });
+      }
       const phonemeIds =
         isPinyinModel && config.phoneme_id_map
           ? phonemizePinyin(sent, config.phoneme_id_map)
@@ -978,8 +673,8 @@ export async function synthesizeOfflineNeuralWav(params: {
       const prosody = analyzeSentenceProsody(sent, params.isDialogue);
       const sentPitch = params.pitchRatio * prosody.pitchScale;
       const lengthScale = (baseLengthCfg / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-      const noiseScale = Math.min(0.78, baseNoise + prosody.noiseBoost * 0.75);
-      const noiseW = Math.min(0.85, baseNoiseW + prosody.noiseWBoost * 0.75);
+      const noiseScale = Math.min(0.84, baseNoise + prosody.noiseBoost * 0.85);
+      const noiseW = Math.min(0.92, baseNoiseW + prosody.noiseWBoost * 0.85);
 
       const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
       const feeds: Record<string, ort.Tensor> = {
@@ -994,25 +689,25 @@ export async function synthesizeOfflineNeuralWav(params: {
 
       const out = await enqueueInference(() => session.run(feeds));
       const rawPcm = out.output.data as Float32Array;
-      const shifted = resamplePitchCubic(rawPcm, sentPitch);
-      const shaped = applyVoiceDspProfile(shifted, sampleRate, params.dspProfile || 'none');
-      pcmChunks.push(applySmoothTailFade(shaped, sampleRate));
+      pcmChunks.push(
+        postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
+      );
       pcmChunks.push(new Float32Array(Math.floor(sampleRate * prosody.pauseSec)));
+      await new Promise((r) => window.setTimeout(r, 0));
     }
   }
 
   const total = pcmChunks.reduce((acc, c) => acc + c.length, 0);
+  if (total === 0) return new Blob([], { type: 'audio/wav' });
   const merged = new Float32Array(total);
   let off = 0;
   for (const c of pcmChunks) {
     merged.set(c, off);
     off += c.length;
   }
-  const wavBlob = pcmToWavBlob(normalizePcm(merged), sampleRate);
-  if (total > 0) {
-    setMemCachedAudio(cacheKey, wavBlob);
-    void setIdbCachedAudio(cacheKey, wavBlob);
-  }
+  const wavBlob = new Blob([encodePcmToWavBuffer(normalizePcm(merged), sampleRate)], { type: 'audio/wav' });
+  setMemCachedAudio(cacheKey, wavBlob);
+  void setIdbCachedAudio(cacheKey, wavBlob);
   return wavBlob;
 }
 
@@ -1048,6 +743,7 @@ export function stopSharedAudio(): void {
 }
 
 export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
+  if (!blob || blob.size <= 44) return Promise.resolve();
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     if (!sharedAudio) {

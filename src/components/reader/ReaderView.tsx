@@ -57,6 +57,7 @@ import { playPageTurnSound } from '../../utils/pageTurnAudio';
 import {
   AnalysisProgress,
   analyzeBookCharacters,
+  cancelPendingTtsSynthesis,
   getVoicePreset,
   playPreparedTtsBlob,
   playTtsSegment,
@@ -667,41 +668,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     );
   }, [currentChapter?.plainText, charVoices, ttsPresetId, ttsConfig.multiRoleEnabled]);
 
-  // Silent background pre-analysis, model prewarm & first-2-segments pre-synthesis BEFORE the user hits play
+  // Silent background Worker model prewarm ONLY (no main-thread blocking or queue congestion before playback!)
   useEffect(() => {
     if (loading || pdfBuffer || comicPages || ttsPlaying || currentChapterSegments.length === 0) return;
     if (ttsConfig.provider && ttsConfig.provider !== 'offline_neural' && (ttsConfig.provider as string) !== 'edge_neural') {
       return;
     }
 
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      if (cancelled) return;
-      const resume = ttsResumeRef.current;
-      const startIdx =
-        resume && resume.chapterIndex === chapterIdx
-          ? Math.max(0, Math.min(currentChapterSegments.length - 1, resume.segmentIndex))
-          : 0;
-      const upcoming = currentChapterSegments.slice(startIdx, startIdx + 10);
-      prewarmTtsModelsForSegments(upcoming);
-
-      for (let offset = 0; offset < 2; offset++) {
-        if (cancelled) break;
-        const seg = currentChapterSegments[startIdx + offset];
-        if (!seg || !seg.text.trim()) continue;
-        const preset = getVoicePreset(seg.voicePresetId);
-        await prepareTtsSegmentAudio(
-          seg.text,
-          preset,
-          ttsConfig,
-          ttsRateRef.current,
-          seg.speaker !== '旁白'
-        ).catch(() => null);
-      }
-    }, 600);
+    const timer = window.setTimeout(() => {
+      prewarmTtsModelsForSegments(currentChapterSegments);
+    }, 500);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [loading, pdfBuffer, comicPages, ttsPlaying, chapterIdx, currentChapterSegments, ttsConfig]);
@@ -725,7 +703,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const prefetchMap = new Map<number, Promise<Blob | null>>();
     let scheduledRate = ttsRateRef.current;
 
-    const schedulePrefetch = (idx: number) => {
+    const schedulePrefetch = (idx: number, priority: 'high' | 'low') => {
       if (
         idx < 0 ||
         idx >= segments.length ||
@@ -745,7 +723,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           preset,
           ttsConfig,
           ttsRateRef.current,
-          seg.speaker !== '旁白'
+          seg.speaker !== '旁白',
+          priority
         ).catch(() => null)
       );
     };
@@ -756,6 +735,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (!seg.text.trim()) continue;
 
       if (scheduledRate !== ttsRateRef.current) {
+        cancelPendingTtsSynthesis();
         prefetchMap.clear();
         scheduledRate = ttsRateRef.current;
       }
@@ -768,20 +748,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const preset = getVoicePreset(seg.voicePresetId);
       setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
 
-      // Pipeline: pre-synthesize next 4 segments ahead in background so speaker switches never stall
-      schedulePrefetch(i);
-      schedulePrefetch(i + 1);
-      schedulePrefetch(i + 2);
-      schedulePrefetch(i + 3);
-      schedulePrefetch(i + 4);
+      // Pipeline: current segment high-priority + next 2 segments pre-synthesized in background Worker
+      schedulePrefetch(i, 'high');
+      schedulePrefetch(i + 1, 'low');
+      schedulePrefetch(i + 2, 'low');
 
       const preparedBlob = await prefetchMap.get(i)!;
       prefetchMap.delete(i);
       if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
 
-      if (preparedBlob) {
+      if (preparedBlob && preparedBlob.size > 44) {
         await playPreparedTtsBlob(preparedBlob);
-      } else {
+      } else if (!preparedBlob) {
         await playTtsSegment(seg.text, preset, ttsConfig, ttsRateRef.current, voices);
       }
     }
@@ -1854,7 +1832,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   {/* Default Voice Preset Selector */}
                   <div>
                     <label className="block opacity-70 mb-1">
-                      {lang === 'zh' ? '默认普通话真人音色（12 种）' : 'Default Mandarin Neural Voice'}
+                      {lang === 'zh' ? `默认普通话真人音色（${VOICE_PRESETS.length} 种）` : 'Default Mandarin Neural Voice'}
                     </label>
                     <select
                       value={ttsPresetId}
