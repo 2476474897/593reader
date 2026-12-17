@@ -1,4 +1,4 @@
-name: Build All Platforms (macOS + Windows + iOS + Android)
+name: Build & Release (Configurable Targets)
 
 on:
   push:
@@ -9,8 +9,30 @@ permissions:
   contents: write
 
 jobs:
+  config:
+    name: Read Build Targets Config
+    runs-on: ubuntu-latest
+    outputs:
+      ios: ${{ steps.targets.outputs.ios }}
+      macos_arm64: ${{ steps.targets.outputs.macos_arm64 }}
+      macos_x64: ${{ steps.targets.outputs.macos_x64 }}
+      macos: ${{ steps.targets.outputs.macos }}
+      apple: ${{ steps.targets.outputs.apple }}
+      windows: ${{ steps.targets.outputs.windows }}
+      android: ${{ steps.targets.outputs.android }}
+      any: ${{ steps.targets.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: targets
+        run: node scripts/read-build-targets.mjs --github-output
+
   build-apple:
     name: macOS DMG & iOS IPA
+    needs: [config]
+    if: needs.config.outputs.apple == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,19 +41,25 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - run: npm ci
-      - run: npm run build
+      - run: npm run build:web
+      - name: Build Electron main process (macOS)
+        if: needs.config.outputs.macos == 'true'
+        run: npm run build:electron
 
       - name: Package macOS DMG (Apple Silicon)
+        if: needs.config.outputs.macos_arm64 == 'true'
         run: npx electron-builder --mac dmg --arm64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
       - name: Package macOS DMG (Intel x64)
+        if: needs.config.outputs.macos_x64 == 'true'
         run: npx electron-builder --mac dmg --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
       - name: Prepare Capacitor iOS project
+        if: needs.config.outputs.ios == 'true'
         run: |
           npx cap add ios
           npx cap sync ios
@@ -45,18 +73,19 @@ jobs:
           fi
 
       - name: Build unsigned iOS IPA
+        if: needs.config.outputs.ios == 'true'
         run: |
           if [ -d "ios/App/App.xcworkspace" ]; then
             xcodebuild -workspace ios/App/App.xcworkspace \
               -scheme App -configuration Release -sdk iphoneos \
               -destination 'generic/platform=iOS' \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY="" \
               CONFIGURATION_BUILD_DIR="$PWD/ios-build" build
           else
             xcodebuild -project ios/App/App.xcodeproj \
               -scheme App -configuration Release -sdk iphoneos \
               -destination 'generic/platform=iOS' \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY="" \
               CONFIGURATION_BUILD_DIR="$PWD/ios-build" build
           fi
           mkdir -p release Payload
@@ -74,6 +103,8 @@ jobs:
 
   build-windows:
     name: Windows Setup EXE
+    needs: [config]
+    if: needs.config.outputs.windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +126,8 @@ jobs:
 
   build-android:
     name: Android APK
+    needs: [config]
+    if: needs.config.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,9 +160,16 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish 4-Platform GitHub Release
-    needs: [build-apple, build-windows, build-android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish GitHub Release
+    needs: [config, build-apple, build-windows, build-android]
+    if: |
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.config.result == 'success' &&
+      needs.config.outputs.any == 'true' &&
+      (needs.build-apple.result == 'success' || needs.build-apple.result == 'skipped') &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
