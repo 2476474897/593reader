@@ -1448,6 +1448,36 @@ export async function playPreparedTtsBlob(blob: Blob): Promise<void> {
   await playBlobWithSharedAudio(blob);
 }
 
+export async function speakWithSystemMandarinFallback(
+  text: string,
+  preset: VoicePreset,
+  rateMultiplier: number,
+  systemVoices: SpeechSynthesisVoice[]
+): Promise<void> {
+  const cleanText = text.trim();
+  if (!cleanText) return;
+
+  await new Promise<void>((resolve) => {
+    if (!window.speechSynthesis) {
+      resolve();
+      return;
+    }
+    try {
+      const utter = new SpeechSynthesisUtterance(cleanText);
+      const mandarinVoice = pickStrictMandarinSystemVoice(systemVoices);
+      if (mandarinVoice) utter.voice = mandarinVoice;
+      utter.lang = 'zh-CN';
+      utter.pitch = preset.pitch;
+      utter.rate = Math.max(0.5, Math.min(2.0, rateMultiplier * preset.rateFactor));
+      utter.onend = () => resolve();
+      utter.onerror = () => resolve();
+      window.speechSynthesis.speak(utter);
+    } catch {
+      resolve();
+    }
+  });
+}
+
 /**
  * Synthesize & play a single segment using configured engine:
  * 1. offline_neural (Pre-bundled VITS Mandarin Neural ONNX Models — 100% offline + cached)
@@ -1465,26 +1495,16 @@ export async function playTtsSegment(
   const cleanText = text.trim();
   if (!cleanText) return;
 
-  const blob = await prepareTtsSegmentAudio(cleanText, preset, ttsConfig, rateMultiplier);
-  if (blob) {
-    await playPreparedTtsBlob(blob);
-    return;
-  }
-
-  // 4. Strict zh-CN Standard Mandarin System Fallback (only if explicitly selected)
-  await new Promise<void>((resolve) => {
-    if (!window.speechSynthesis) {
-      resolve();
+  try {
+    const blob = await prepareTtsSegmentAudio(cleanText, preset, ttsConfig, rateMultiplier);
+    if (blob && blob.size > 44) {
+      await playPreparedTtsBlob(blob);
       return;
     }
-    const utter = new SpeechSynthesisUtterance(cleanText);
-    const mandarinVoice = pickStrictMandarinSystemVoice(systemVoices);
-    if (mandarinVoice) utter.voice = mandarinVoice;
-    utter.lang = 'zh-CN';
-    utter.pitch = preset.pitch;
-    utter.rate = Math.max(0.5, Math.min(2.0, rateMultiplier * preset.rateFactor));
-    utter.onend = () => resolve();
-    utter.onerror = () => resolve();
-    window.speechSynthesis.speak(utter);
-  });
+  } catch (err) {
+    console.warn('[TTS] neural synthesis failed, fallback to system Mandarin:', err);
+  }
+
+  // 4. Strict zh-CN Standard Mandarin System Fallback
+  await speakWithSystemMandarinFallback(cleanText, preset, rateMultiplier, systemVoices);
 }

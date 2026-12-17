@@ -534,7 +534,7 @@ export async function parseBookBuffer(
     };
   }
   if (format === 'docx') {
-    const res = await mammoth.convertToHtml({ arrayBuffer: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) });
+    const res = await mammoth.convertToHtml({ arrayBuffer: new Uint8Array(data).buffer });
     return {
       title: fallbackTitle,
       chapters: [{ id: 'docx_0', title: fallbackTitle, contentHtml: res.value, plainText: stripHtml(res.value) }],

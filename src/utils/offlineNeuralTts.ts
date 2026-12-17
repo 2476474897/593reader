@@ -119,10 +119,6 @@ export async function deleteCustomOnnxModel(id: string): Promise<void> {
   });
 }
 
-function getWasmBaseUrl(): string {
-  return new URL('./piper-wasm/', window.location.href).toString();
-}
-
 function getBaseAssetUrl(fileName: string): string {
   return new URL(`./piper-wasm/${fileName}`, window.location.href).toString();
 }
@@ -268,56 +264,196 @@ async function setIdbCachedAudio(key: string, blob: Blob): Promise<void> {
   }
 }
 
-// Background Web Worker TTS Engine (zero main-thread freeze on iOS/Android/Desktop!)
+// Background Web Worker TTS Engine (zero main-thread freeze & zero fetch/import inside Worker!)
 let ttsWorkerInstance: Worker | null = null;
 let workerFailed = false;
 let workerJobSeq = 0;
+let workerReadyPromise: Promise<Worker> | null = null;
+let resolveWorkerReady: ((w: Worker) => void) | null = null;
+let rejectWorkerReady: ((err: Error) => void) | null = null;
+let workerInitPromise: Promise<void> | null = null;
+let resolveWorkerInit: (() => void) | null = null;
+let rejectWorkerInit: ((err: Error) => void) | null = null;
+
 const workerPendingJobs = new Map<
   string,
   { resolve: (blob: Blob | null) => void; reject: (err: Error) => void }
 >();
 
-function getOrCreateTtsWorker(): Worker | null {
-  if (workerFailed || typeof Worker === 'undefined') return null;
+function canUseTtsWorker(): boolean {
   // Electron file:// protocol cannot spawn module Workers cleanly without preload, so use main-thread fallback there
-  if (window.location.protocol === 'file:') return null;
-  if (ttsWorkerInstance) return ttsWorkerInstance;
+  return !workerFailed && typeof Worker !== 'undefined' && window.location.protocol !== 'file:';
+}
 
-  try {
-    const w = new Worker(new URL('./ttsWorker.ts', import.meta.url), { type: 'module' });
-    w.onmessage = (ev: MessageEvent<any>) => {
-      const data = ev.data;
-      if (!data || data.type !== 'result') return;
-      const pending = workerPendingJobs.get(data.id);
-      if (!pending) return;
-      workerPendingJobs.delete(data.id);
-      if (data.cancelled) {
-        pending.resolve(null);
-      } else if (data.error) {
-        pending.reject(new Error(data.error));
-      } else if (data.wavBuffer) {
-        pending.resolve(new Blob([data.wavBuffer], { type: 'audio/wav' }));
-      } else {
-        pending.resolve(null);
-      }
-    };
-    w.onerror = () => {
-      workerFailed = true;
-      ttsWorkerInstance = null;
-      for (const [id, pending] of workerPendingJobs.entries()) {
-        workerPendingJobs.delete(id);
-        pending.reject(new Error('TTS worker failed'));
-      }
-    };
-    ttsWorkerInstance = w;
-    return w;
-  } catch {
-    workerFailed = true;
-    return null;
+function failAndTerminateWorker(reason: string): void {
+  const err = new Error(reason);
+  workerFailed = true;
+  if (ttsWorkerInstance) {
+    try {
+      ttsWorkerInstance.terminate();
+    } catch {
+      // ignore terminate error
+    }
+    ttsWorkerInstance = null;
+  }
+  workerReadyPromise = null;
+  workerInitPromise = null;
+
+  if (rejectWorkerReady) {
+    const rej = rejectWorkerReady;
+    resolveWorkerReady = null;
+    rejectWorkerReady = null;
+    rej(err);
+  }
+  if (rejectWorkerInit) {
+    const rej = rejectWorkerInit;
+    resolveWorkerInit = null;
+    rejectWorkerInit = null;
+    rej(err);
+  }
+  for (const [id, pending] of workerPendingJobs.entries()) {
+    workerPendingJobs.delete(id);
+    pending.reject(err);
   }
 }
 
-function runInTtsWorker(params: {
+function ensureTtsWorkerReady(): Promise<Worker> {
+  if (!canUseTtsWorker()) return Promise.reject(new Error('TTS worker unavailable'));
+  if (workerReadyPromise) return workerReadyPromise;
+
+  workerReadyPromise = new Promise<Worker>((resolve, reject) => {
+    let settled = false;
+    const startupTimer = window.setTimeout(() => {
+      failAndTerminateWorker('TTS worker startup timeout');
+    }, 3000);
+
+    resolveWorkerReady = (w: Worker) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(startupTimer);
+      resolveWorkerReady = null;
+      rejectWorkerReady = null;
+      resolve(w);
+    };
+    rejectWorkerReady = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(startupTimer);
+      resolveWorkerReady = null;
+      rejectWorkerReady = null;
+      reject(err);
+    };
+
+    try {
+      const w = new Worker(new URL('./ttsWorker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (ev: MessageEvent<any>) => {
+        const data = ev.data;
+        if (!data) return;
+
+        if (data.type === 'ready') {
+          resolveWorkerReady?.(w);
+          return;
+        }
+
+        if (data.type === 'initResult') {
+          if (data.ok) {
+            const res = resolveWorkerInit;
+            resolveWorkerInit = null;
+            rejectWorkerInit = null;
+            res?.();
+          } else {
+            failAndTerminateWorker(data.error || 'TTS worker init failed');
+          }
+          return;
+        }
+
+        if (data.type !== 'result') return;
+        const pending = workerPendingJobs.get(data.id);
+        if (!pending) return;
+        workerPendingJobs.delete(data.id);
+
+        if (data.cancelled) {
+          pending.resolve(null);
+        } else if (data.empty) {
+          pending.resolve(new Blob([], { type: 'audio/wav' }));
+        } else if (data.error) {
+          pending.reject(new Error(data.error));
+        } else if (data.wavBuffer) {
+          pending.resolve(new Blob([data.wavBuffer], { type: 'audio/wav' }));
+        } else {
+          pending.resolve(null);
+        }
+      };
+      w.onerror = (ev) => {
+        failAndTerminateWorker((ev as any)?.message || 'TTS worker failed');
+      };
+      w.onmessageerror = () => {
+        failAndTerminateWorker('TTS worker message error');
+      };
+      ttsWorkerInstance = w;
+    } catch (err: any) {
+      failAndTerminateWorker(err?.message || 'Failed to construct TTS worker');
+    }
+  });
+
+  return workerReadyPromise;
+}
+
+function ensureTtsWorkerInitialized(): Promise<void> {
+  if (!canUseTtsWorker()) return Promise.reject(new Error('TTS worker unavailable'));
+  if (workerInitPromise) return workerInitPromise;
+
+  workerInitPromise = (async () => {
+    const worker = await ensureTtsWorkerReady();
+    const [wasmBinary, modelBuffer] = await Promise.all([
+      fetchLocalAssetBuffer('ort-wasm-simd-threaded.wasm'),
+      fetchLocalAssetBuffer('vits-zh-hf-fanchen-C.onnx'),
+    ]);
+    if (!canUseTtsWorker() || ttsWorkerInstance !== worker) {
+      throw new Error('TTS worker terminated during asset load');
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const initTimer = window.setTimeout(() => {
+        failAndTerminateWorker('TTS worker init timeout');
+      }, 30000);
+
+      resolveWorkerInit = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(initTimer);
+        resolveWorkerInit = null;
+        rejectWorkerInit = null;
+        resolve();
+      };
+      rejectWorkerInit = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(initTimer);
+        resolveWorkerInit = null;
+        rejectWorkerInit = null;
+        reject(err);
+      };
+
+      try {
+        worker.postMessage(
+          { type: 'init', wasmBinary, modelBuffer },
+          [wasmBinary, modelBuffer]
+        );
+      } catch (err: any) {
+        failAndTerminateWorker(err?.message || 'Failed to post init buffers to TTS worker');
+      }
+    });
+  })().catch((err) => {
+    workerInitPromise = null;
+    throw err;
+  });
+
+  return workerInitPromise;
+}
+
+async function runInTtsWorker(params: {
   text: string;
   speakerId: number;
   rateMultiplier: number;
@@ -327,17 +463,56 @@ function runInTtsWorker(params: {
   isDialogue: boolean;
   priority: 'high' | 'low';
 }): Promise<Blob | null> {
-  const worker = getOrCreateTtsWorker();
-  if (!worker) return Promise.reject(new Error('No worker'));
+  await ensureTtsWorkerInitialized();
+  const worker = ttsWorkerInstance;
+  if (!worker || !canUseTtsWorker()) {
+    throw new Error('TTS worker unavailable');
+  }
+
   const id = `job_${++workerJobSeq}`;
+  const timeoutMs = params.priority === 'low' ? 90000 : 35000;
   return new Promise((resolve, reject) => {
-    workerPendingJobs.set(id, { resolve, reject });
-    worker.postMessage({
-      type: 'synthesize',
-      id,
-      wasmBaseUrl: getWasmBaseUrl(),
-      ...params,
+    let settled = false;
+    const jobTimer = window.setTimeout(() => {
+      if (settled) return;
+      if (params.priority === 'low') {
+        settled = true;
+        workerPendingJobs.delete(id);
+        reject(new Error('TTS worker prefetch timeout'));
+      } else {
+        failAndTerminateWorker('TTS worker synthesis timeout');
+      }
+    }, timeoutMs);
+
+    workerPendingJobs.set(id, {
+      resolve: (blob) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(jobTimer);
+        resolve(blob);
+      },
+      reject: (err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(jobTimer);
+        reject(err);
+      },
     });
+
+    try {
+      worker.postMessage({
+        type: 'synthesize',
+        id,
+        ...params,
+      });
+    } catch (err: any) {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(jobTimer);
+        workerPendingJobs.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   });
 }
 
@@ -380,11 +555,10 @@ export async function prewarmNeuralModels(modelIds: string[]): Promise<void> {
   for (const id of unique) {
     try {
       if (id === 'vits-zh-hf-fanchen-C') {
-        const worker = getOrCreateTtsWorker();
-        if (worker) {
-          worker.postMessage({ type: 'prewarm', wasmBaseUrl: getWasmBaseUrl() });
-          continue;
+        if (canUseTtsWorker()) {
+          void ensureTtsWorkerInitialized().catch(() => {});
         }
+        continue;
       }
       await getOrLoadNeuralSession(id);
       if (id === 'zh_CN-huayan-medium') {
@@ -396,6 +570,17 @@ export async function prewarmNeuralModels(modelIds: string[]): Promise<void> {
   }
 }
 
+let mainWasmBinaryPromise: Promise<ArrayBuffer> | null = null;
+function getMainWasmBinary(): Promise<ArrayBuffer> {
+  if (!mainWasmBinaryPromise) {
+    mainWasmBinaryPromise = fetchLocalAssetBuffer('ort-wasm-simd-threaded.wasm').catch((err) => {
+      mainWasmBinaryPromise = null;
+      throw err;
+    });
+  }
+  return mainWasmBinaryPromise;
+}
+
 async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedSession> {
   const modelId = requestedModelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : requestedModelId;
 
@@ -403,17 +588,17 @@ async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedS
     return sessionCache.get(modelId)!;
   }
   const loader = (async (): Promise<LoadedSession> => {
+    const wasmBuf = await getMainWasmBinary();
     if (ort.env?.wasm) {
-      ort.env.wasm.numThreads =
-        typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated
-          ? Math.min(4, navigator.hardwareConcurrency || 1)
-          : 1;
-      ort.env.wasm.wasmPaths = getWasmBaseUrl();
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.proxy = false;
+      ort.env.wasm.wasmPaths = undefined;
+      ort.env.wasm.wasmBinary = wasmBuf;
     }
 
     if (modelId === 'vits-zh-hf-fanchen-C') {
       const modelBuf = await fetchLocalAssetBuffer('vits-zh-hf-fanchen-C.onnx');
-      const session = await ort.InferenceSession.create(modelBuf, {
+      const session = await ort.InferenceSession.create(new Uint8Array(modelBuf), {
         executionProviders: ['wasm'],
       });
       return {
@@ -442,7 +627,7 @@ async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedS
       modelBuf = await fetchLocalAssetBuffer(`${modelId}.onnx`);
     }
 
-    const session = await ort.InferenceSession.create(modelBuf, {
+    const session = await ort.InferenceSession.create(new Uint8Array(modelBuf), {
       executionProviders: ['wasm'],
     });
     return { kind: 'piper', config, session };
@@ -578,7 +763,7 @@ export async function synthesizeOfflineNeuralWav(params: {
   }
 
   // Primary Path: Offload Fanchen-187 inference completely to background Web Worker (0ms UI block!)
-  if (normalizedModelId === 'vits-zh-hf-fanchen-C' && getOrCreateTtsWorker()) {
+  if (normalizedModelId === 'vits-zh-hf-fanchen-C' && canUseTtsWorker()) {
     try {
       const workerBlob = await runInTtsWorker({
         text: cleanInput,
@@ -711,10 +896,25 @@ export async function synthesizeOfflineNeuralWav(params: {
   return wavBlob;
 }
 
-// Singleton Audio element unlocked synchronously during iOS/Android user tap gesture
+// Singleton Audio element + AudioContext fallback unlocked synchronously during iOS/Android user tap gesture
 let sharedAudio: HTMLAudioElement | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+let activeAudioCancel: (() => void) | null = null;
 const SILENT_WAV =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function getOrCreateAudioContext(): AudioContext | null {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
 
 export function unlockAudioOnUserGesture(): void {
   try {
@@ -722,6 +922,8 @@ export function unlockAudioOnUserGesture(): void {
       sharedAudio = new Audio();
       sharedAudio.setAttribute('playsinline', 'true');
     }
+    sharedAudio.muted = false;
+    sharedAudio.volume = 1;
     if (sharedAudio.paused) {
       sharedAudio.src = SILENT_WAV;
       sharedAudio.play().catch(() => {});
@@ -729,11 +931,26 @@ export function unlockAudioOnUserGesture(): void {
   } catch {
     // ignore
   }
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function stopSharedAudio(): void {
+  if (activeAudioCancel) {
+    const cancel = activeAudioCancel;
+    activeAudioCancel = null;
+    cancel();
+  }
   if (sharedAudio) {
     try {
+      sharedAudio.onended = null;
+      sharedAudio.onerror = null;
       sharedAudio.pause();
       sharedAudio.currentTime = 0;
     } catch {
@@ -744,19 +961,93 @@ export function stopSharedAudio(): void {
 
 export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
   if (!blob || blob.size <= 44) return Promise.resolve();
+
+  if (activeAudioCancel) {
+    const prevCancel = activeAudioCancel;
+    activeAudioCancel = null;
+    prevCancel();
+  }
+
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
+    let settled = false;
+    let cancelled = false;
+    let ctxSource: AudioBufferSourceNode | null = null;
+
     if (!sharedAudio) {
       sharedAudio = new Audio();
       sharedAudio.setAttribute('playsinline', 'true');
     }
-    const cleanup = () => {
+    const audio = sharedAudio;
+    audio.muted = false;
+    audio.volume = 1;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (activeAudioCancel === cancelPlayback) {
+        activeAudioCancel = null;
+      }
+      if (audio.onended === finish) audio.onended = null;
+      if (audio.onerror === finish) audio.onerror = null;
+      if (ctxSource) {
+        ctxSource.onended = null;
+        ctxSource = null;
+      }
       URL.revokeObjectURL(url);
       resolve();
     };
-    sharedAudio.onended = cleanup;
-    sharedAudio.onerror = cleanup;
-    sharedAudio.src = url;
-    sharedAudio.play().catch(cleanup);
+
+    const cancelPlayback = () => {
+      cancelled = true;
+      try {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      if (ctxSource) {
+        try {
+          ctxSource.onended = null;
+          ctxSource.stop();
+        } catch {
+          // ignore
+        }
+      }
+      finish();
+    };
+
+    activeAudioCancel = cancelPlayback;
+    audio.onended = finish;
+    audio.onerror = finish;
+    audio.src = url;
+    audio.play().catch(async () => {
+      if (cancelled || settled) return;
+      audio.onended = null;
+      audio.onerror = null;
+      try {
+        const ctx = getOrCreateAudioContext();
+        if (ctx) {
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+          }
+          const arrayBuf = await blob.arrayBuffer();
+          const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
+          if (cancelled || settled) return;
+          const src = ctx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(ctx.destination);
+          ctxSource = src;
+          src.onended = finish;
+          src.start(0);
+          return;
+        }
+      } catch {
+        // fallback failed
+      }
+      finish();
+    });
   });
 }

@@ -66,6 +66,7 @@ import {
   ROLE_TYPE_LABELS,
   roleTypeToDefaultPreset,
   segmentChapterForMultiRole,
+  speakWithSystemMandarinFallback,
   stopAllTtsPlayback,
   TtsSegment,
   unlockAudioOnUserGesture,
@@ -152,6 +153,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [charVoices, setCharVoices] = useState<BookCharacterVoice[]>(book.characterVoices || []);
   const [charSearchQuery, setCharSearchQuery] = useState('');
   const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
+  const [ttsStatusHint, setTtsStatusHint] = useState('');
   const [testingCharName, setTestingCharName] = useState<string | null>(null);
   const [newCharName, setNewCharName] = useState('');
   const ttsAbortRef = useRef(false);
@@ -729,68 +731,85 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       );
     };
 
-    for (let i = 0; i < segments.length; i++) {
-      if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
-      const seg = segments[i];
-      if (!seg.text.trim()) continue;
+    try {
+      for (let i = 0; i < segments.length; i++) {
+        if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
+        const seg = segments[i];
+        if (!seg.text.trim()) continue;
 
-      if (scheduledRate !== ttsRateRef.current) {
-        cancelPendingTtsSynthesis();
-        prefetchMap.clear();
-        scheduledRate = ttsRateRef.current;
-      }
+        if (scheduledRate !== ttsRateRef.current) {
+          cancelPendingTtsSynthesis();
+          prefetchMap.clear();
+          scheduledRate = ttsRateRef.current;
+        }
 
-      const absSegIdx = startOffset + i;
-      if (shouldPersist) {
-        persistTtsResume(playChapterIdx, absSegIdx, seg.text);
-      }
+        const absSegIdx = startOffset + i;
+        if (shouldPersist) {
+          persistTtsResume(playChapterIdx, absSegIdx, seg.text);
+        }
 
-      const preset = getVoicePreset(seg.voicePresetId);
-      setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
+        const preset = getVoicePreset(seg.voicePresetId);
+        setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
 
-      // Pipeline: current segment high-priority + next 2 segments pre-synthesized in background Worker
-      schedulePrefetch(i, 'high');
-      schedulePrefetch(i + 1, 'low');
-      schedulePrefetch(i + 2, 'low');
+        // Pipeline: current segment high-priority + next 2 segments pre-synthesized in background Worker
+        schedulePrefetch(i, 'high');
+        schedulePrefetch(i + 1, 'low');
+        schedulePrefetch(i + 2, 'low');
 
-      const preparedBlob = await prefetchMap.get(i)!;
-      prefetchMap.delete(i);
-      if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
+        setTtsStatusHint(lang === 'zh' ? '合成中...' : 'Synthesizing...');
+        const preparedBlob = await prefetchMap.get(i)!;
+        prefetchMap.delete(i);
+        if (sessionId === ttsSessionIdRef.current) {
+          setTtsStatusHint('');
+        }
+        if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
 
-      if (preparedBlob && preparedBlob.size > 44) {
-        await playPreparedTtsBlob(preparedBlob);
-      } else if (!preparedBlob) {
-        await playTtsSegment(seg.text, preset, ttsConfig, ttsRateRef.current, voices);
-      }
-    }
-
-    prefetchMap.clear();
-    if (!ttsAbortRef.current && sessionId === ttsSessionIdRef.current) {
-      if (options?.autoContinueNext && playChapterIdx + 1 < chapters.length) {
-        const nextChapIdx = playChapterIdx + 1;
-        const nextText = chapters[nextChapIdx]?.plainText || '';
-        if (nextText) {
-          goToChapter(nextChapIdx);
-          const nextSegs = segmentChapterForMultiRole(
-            nextText,
-            charVoices,
-            ttsPresetId,
-            ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
-          );
-          if (nextSegs.length > 0) {
-            await runTtsSegments(nextSegs, {
-              chapterIndex: nextChapIdx,
-              startOffset: 0,
-              persistResume: true,
-              autoContinueNext: true,
-            });
-            return;
-          }
+        if (preparedBlob && preparedBlob.size > 44) {
+          await playPreparedTtsBlob(preparedBlob);
+        } else if (preparedBlob === null) {
+          await speakWithSystemMandarinFallback(seg.text, preset, ttsRateRef.current, voices);
         }
       }
-      setTtsPlaying(false);
-      setTtsPaused(false);
-      setCurrentSpeakerLabel('');
+
+      if (!ttsAbortRef.current && sessionId === ttsSessionIdRef.current) {
+        if (options?.autoContinueNext && playChapterIdx + 1 < chapters.length) {
+          const nextChapIdx = playChapterIdx + 1;
+          const nextText = chapters[nextChapIdx]?.plainText || '';
+          if (nextText) {
+            goToChapter(nextChapIdx);
+            const nextSegs = segmentChapterForMultiRole(
+              nextText,
+              charVoices,
+              ttsPresetId,
+              ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
+            );
+            if (nextSegs.length > 0) {
+              await runTtsSegments(nextSegs, {
+                chapterIndex: nextChapIdx,
+                startOffset: 0,
+                persistResume: true,
+                autoContinueNext: true,
+              });
+              return;
+            }
+          }
+        }
+        setTtsPlaying(false);
+        setTtsPaused(false);
+        setCurrentSpeakerLabel('');
+      }
+    } catch (err) {
+      console.error('[TTS] playback loop error:', err);
+      if (sessionId === ttsSessionIdRef.current) {
+        setTtsPlaying(false);
+        setTtsPaused(false);
+        setCurrentSpeakerLabel('');
+      }
+    } finally {
+      prefetchMap.clear();
+      if (sessionId === ttsSessionIdRef.current) {
+        setTtsStatusHint('');
+      }
     }
   };
 
@@ -801,6 +820,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsPlaying(false);
     setTtsPaused(true);
     setTtsBarVisible(true);
+    setTtsStatusHint('');
   };
 
   const stopAndHideTtsBar = () => {
@@ -811,13 +831,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsPaused(false);
     setTtsBarVisible(false);
     setCurrentSpeakerLabel('');
+    setTtsStatusHint('');
   };
 
   const startTtsAt = async (targetChapIdx: number, targetSegIdx: number) => {
-    unlockAudioOnUserGesture();
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
     stopAllTtsPlayback();
+    unlockAudioOnUserGesture();
     await new Promise((r) => window.setTimeout(r, 25));
 
     const clampedChap = Math.max(0, Math.min(chapters.length - 1, targetChapIdx));
@@ -860,10 +881,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Read ONLY the selected text (does NOT overwrite saved chapter resume position)
   const playSelectedText = async (selectedText: string) => {
-    unlockAudioOnUserGesture();
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
     stopAllTtsPlayback();
+    unlockAudioOnUserGesture();
     await new Promise((r) => window.setTimeout(r, 25));
 
     const segments = segmentChapterForMultiRole(
@@ -880,10 +901,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // "从此听": segment full chapter for accurate speaker context, update saved ttsResume & read continuously from here!
   const startTtsFromSelection = async (selectedText: string) => {
-    unlockAudioOnUserGesture();
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
     stopAllTtsPlayback();
+    unlockAudioOnUserGesture();
     await new Promise((r) => window.setTimeout(r, 25));
 
     const chapterText = currentChapter?.plainText || '';
@@ -2013,8 +2034,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                 <button
                                   disabled={testingCharName === ch.name}
                                   onClick={async () => {
-                                    unlockAudioOnUserGesture();
                                     stopAllTtsPlayback();
+                                    unlockAudioOnUserGesture();
                                     setTestingCharName(ch.name);
                                     try {
                                       const vp = getVoicePreset(ch.voicePresetId);
@@ -2250,6 +2271,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : lang === 'zh'
                     ? '听书朗读已就绪'
                     : 'Audiobook Ready')}
+                {ttsStatusHint && <span className="ml-1.5 font-normal opacity-60">{ttsStatusHint}</span>}
               </div>
               {ttsResumeRef.current?.segmentText && (
                 <div className="text-[10px] opacity-60 truncate">{ttsResumeRef.current.segmentText}</div>

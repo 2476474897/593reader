@@ -11,7 +11,6 @@ import {
 
 export interface WorkerSynthesizePayload {
   id: string;
-  wasmBaseUrl: string;
   text: string;
   speakerId: number;
   rateMultiplier: number;
@@ -23,32 +22,35 @@ export interface WorkerSynthesizePayload {
 }
 
 type WorkerInMessage =
-  | { type: 'prewarm'; wasmBaseUrl: string }
+  | { type: 'init'; wasmBinary: ArrayBuffer; modelBuffer: ArrayBuffer }
   | { type: 'cancelPending' }
   | ({ type: 'synthesize' } & WorkerSynthesizePayload);
 
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
-let configuredWasmBase = '';
 
-function getFanchenSession(wasmBaseUrl: string): Promise<ort.InferenceSession> {
-  if (sessionPromise) return sessionPromise;
-  configuredWasmBase = wasmBaseUrl;
-  sessionPromise = (async () => {
-    if (ort.env?.wasm) {
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.wasmPaths = configuredWasmBase;
+async function handleInit(wasmBinary: ArrayBuffer, modelBuffer: ArrayBuffer): Promise<void> {
+  try {
+    if (!sessionPromise) {
+      if (ort.env?.wasm) {
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.proxy = false;
+        ort.env.wasm.wasmPaths = undefined;
+        ort.env.wasm.wasmBinary = wasmBinary;
+      }
+      sessionPromise = ort.InferenceSession.create(new Uint8Array(modelBuffer), {
+        executionProviders: ['wasm'],
+      });
     }
-    const res = await fetch(`${configuredWasmBase}vits-zh-hf-fanchen-C.onnx`);
-    if (!res.ok) throw new Error(`Worker failed to load ONNX (${res.status})`);
-    const buf = await res.arrayBuffer();
-    return await ort.InferenceSession.create(buf, {
-      executionProviders: ['wasm'],
-    });
-  })();
-  sessionPromise.catch(() => {
+    await sessionPromise;
+    (self as any).postMessage({ type: 'initResult', ok: true });
+  } catch (err: any) {
     sessionPromise = null;
-  });
-  return sessionPromise;
+    (self as any).postMessage({
+      type: 'initResult',
+      ok: false,
+      error: err?.message || String(err) || 'Worker init failed',
+    });
+  }
 }
 
 const jobQueue: WorkerSynthesizePayload[] = [];
@@ -67,9 +69,18 @@ async function processQueue() {
       continue;
     }
 
+    if (!sessionPromise) {
+      (self as any).postMessage({
+        type: 'result',
+        id: job.id,
+        error: 'Worker session not initialized',
+      });
+      continue;
+    }
+
     activeJobId = job.id;
     try {
-      const session = await getFanchenSession(job.wasmBaseUrl);
+      const session = await sessionPromise;
       const sampleRate = 16000;
       const effectiveSpeed = Math.max(0.4, Math.min(2.0, job.rateMultiplier));
       const baseLength = 1.2;
@@ -115,6 +126,11 @@ async function processQueue() {
       }
 
       const total = pcmChunks.reduce((acc, c) => acc + c.length, 0);
+      if (total === 0) {
+        (self as any).postMessage({ type: 'result', id: job.id, empty: true });
+        continue;
+      }
+
       const merged = new Float32Array(total);
       let off = 0;
       for (const c of pcmChunks) {
@@ -140,8 +156,8 @@ self.onmessage = (ev: MessageEvent<WorkerInMessage>) => {
   const msg = ev.data;
   if (!msg) return;
 
-  if (msg.type === 'prewarm') {
-    void getFanchenSession(msg.wasmBaseUrl).catch(() => {});
+  if (msg.type === 'init') {
+    void handleInit(msg.wasmBinary, msg.modelBuffer);
     return;
   }
 
@@ -164,3 +180,5 @@ self.onmessage = (ev: MessageEvent<WorkerInMessage>) => {
     void processQueue();
   }
 };
+
+(self as any).postMessage({ type: 'ready' });
