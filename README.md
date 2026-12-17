@@ -1,6 +1,6 @@
-# Reeden 全平台电子书与漫画阅读器
+# 593Reader 全平台电子书与漫画阅读器
 
-一款本地优先、跨平台的现代电子书与漫画阅读器，深度复刻 [reeden.app](https://reeden.app/) 的阅读体验与界面美学，**默认解锁全部免费与终身版 Pro 功能**，并通过 GitHub Actions 自动构建 **macOS / Windows / iOS (iPhone) / Android** 四端安装包。
+593Reader 是一款本地优先、跨平台的现代电子书与漫画阅读器，专注纯净沉浸的阅读与离线多角色听书体验，**全部功能开箱即用**，并支持通过 GitHub Actions 按配置自动构建 **iOS (iPhone) / macOS / Windows / Android** 安装包（默认仅打包 iPhone 版本，详见 [BUILD_TARGETS.md](BUILD_TARGETS.md)）。
 
 ---
 
@@ -8,23 +8,23 @@
 
 ### 1. 全格式解析引擎
 - **电子书格式**：`EPUB`（保留原书 CSS 样式、内嵌图片、`toc.ncx` / `nav.xhtml` 真实目录与原地弹窗脚注）、`TXT`（自动识别 UTF-8 / GB18030 / UTF-16 编码与智能正则分章）、`MOBI` / `AZW` / `AZW3`、`Markdown (.md)`、`DOCX`、`HTML`、`RTF`。
-- **PDF 专业阅读**：支持原版渲染、缩放、奇偶页裁边与 **PDF 文本重排（Pro）**。
+- **PDF 专业阅读**：支持原版渲染、缩放、奇偶页裁边与 **PDF 文本重排**。
 - **漫画模式**：支持 `CBZ` / `CBR`，提供单页/双页跨页拼接与日漫 RTL 翻页。
 
 ### 2. 沉浸式阅读与出版级排版
 - **多章平滑连续滚动**：跳转到任意章节后，向上滑即可无缝看到上一章结尾，向下滑自动衔接下一章，顶部章节名与底部进度实时同步。
-- **四种阅读模式**：双页排版（桌面/平板 Pro）、单页排版、连续滚动、**古籍竖排（`vertical-rl` + 雕版边框）**，内置简繁一键转换。
+- **四种阅读模式**：双页排版（桌面/平板）、单页排版、连续滚动、**古籍竖排（`vertical-rl` + 雕版边框）**，内置简繁一键转换。
 - **深度视觉定制**：
   - 10 套内置阅读主题（默认纸张、暖黄羊皮纸、纯白、青竹护眼、晴空淡蓝、陶土暖灰、墨水屏高对比、暗夜曜石、AMOLED 纯黑、午夜墨蓝）。
   - 5 种章节标题样式、4 种纸张纹理底纹（亚麻 / 羊皮纸 / 方格）、4 种脚注弹窗样式（Paper / Bubble / Sticky / Classic）。
-  - **动态主题特效（Pro）**：飘雪、雨滴、落叶、流星。
+  - **动态主题特效**：飘雪、雨滴、落叶、流星。
   - 6 种拟真翻页音效（`book` / `magazine` / `natural` / `quick` / `quiet` / `soft`）。
   - 支持导入本地 `.ttf / .otf / .woff2` 自定义字体。
-- **简洁统一的阅读菜单**：顶部仅保留返回、当前章节与「菜单」按钮，点开侧边栏以「图标 + 操作名称」清晰呈现书签（支持添加与取消）、目录（点击高亮预览 → 点击「前往」跳转并关闭）、全文搜索（列表与正文双高亮）、排版、主题、听书、自动阅读、正则替换/高亮规则、章节编辑器与 AI 助手。
+- **简洁顺手的阅读交互**：顶部保留返回、当前章节名、独立「目录」按钮与「菜单」按钮；正文支持长按唤起操作条（复制、朗读、从此听、设为角色、高亮、搜索）；侧边菜单以「图标 + 操作名称」清晰呈现书签（支持添加与取消）、全文搜索（列表与正文双高亮）、排版、主题、听书、自动阅读、正则替换/高亮规则、章节编辑器与 AI 助手。
 
 ### 3. 多角色听书与 6 大朗读引擎
-- **一键分析全书角色**：自动扫描整本小说提取所有对话人物，识别男声、大叔/霸总、少年、温柔女声、御姐、妇女、萝莉、小孩、老爷爷、老婆婆等角色类型并自动分配专属音色，朗读时按旁白与人物对话自动切换声线。
-- **内置 12 种默认离线音色**：无需配置任何密钥即可离线使用，支持角色单独换声、试听、手动增删角色、调速与定时关闭。
+- **一键分析全书角色**：自动扫描整本小说提取对话人物，识别男声、大叔/霸总、少年、温柔女声、御姐、妇女、萝莉、小孩、老爷爷、老婆婆等角色类型并自动分配专属音色，朗读时按旁白与人物对话自动切换声线。
+- **独立后台线程神经网络离线语音**：内置 12+ 角色音色与多情绪韵律，无需配置密钥即可离线使用；支持角色搜索、单独换声、试听、手动增删角色、调速、预合成缓存、定时关闭及底部迷你播放条（自动记忆阅读断点）。
 - **支持 6 种外部朗读引擎**：内置离线语音、微软 Azure Speech Neural TTS、火山引擎（豆包语音）、阿里云智能语音（NLS）、AWS Polly、OpenAI / DeepSeek / 自定义 HTTP TTS。
 
 ### 4. 在线书库与自定义书源
@@ -49,11 +49,11 @@
 
 | 平台 | 文件名 | 安装说明 |
 | :--- | :--- | :--- |
-| **macOS（Apple Silicon M1–M4）** | `Reeden-2.0.0-arm64.dmg` | 拖入「应用程序」；若提示无法验证开发者，在终端运行 `xattr -cr /Applications/Reeden.app` |
-| **macOS（Intel 芯片）** | `Reeden-2.0.0.dmg` | 同上 |
-| **Windows（x64）** | `Reeden-2.0.0-windows-setup.exe` | 双击安装向导完成安装 |
-| **iPhone / iPad（iOS）** | `Reeden-2.0.0-iOS-unsigned.ipa` | 使用 **TrollStore（巨魔）**、AltStore、Sideloadly 或爱思助手签名安装；支持从微信/文件「用其他应用打开」直接导入书架 |
-| **Android（安卓）** | `Reeden-2.0.0-android.apk` | 直接安装 APK；支持从微信/文件管理器「用其他应用打开」导入电子书 |
+| **iPhone / iPad（iOS，当前默认打包目标）** | `*-iOS-unsigned.ipa` | 使用 **TrollStore（巨魔）**、AltStore、Sideloadly 或爱思助手签名安装；支持从微信/文件「用其他应用打开」直接导入书架 |
+| **macOS（Apple Silicon M1–M4）** | `*-arm64.dmg` | 拖入「应用程序」；若提示无法验证开发者，在终端运行 `xattr -cr /Applications/<应用名>.app` |
+| **macOS（Intel 芯片）** | `*.dmg` | 同上 |
+| **Windows（x64）** | `*-windows-setup.exe` | 双击安装向导完成安装 |
+| **Android（安卓）** | `*-android.apk` | 直接安装 APK；支持从微信/文件管理器「用其他应用打开」导入电子书 |
 
 ---
 
@@ -65,23 +65,29 @@
 # 安装依赖
 npm install
 
+# 查看当前打包平台开关配置
+npm run build:targets
+
 # 桌面端开发模式（Vite + Electron）
 npm run dev
 
 # 构建前端与 Electron 产物
 npm run build
 
+# 本地打包 iOS IPA（需本机已安装 Xcode）
+npm run package:ios
+
 # 本地打包 macOS Apple Silicon DMG
 npm run package:mac
 ```
 
-## GitHub Actions 四端自动打包
+## GitHub Actions 自动打包
 
-工作流文件位于 [.github/workflows/build-macos.yml](.github/workflows/build-macos.yml)，仅在**推送 `v*` 标签**或手动触发 `workflow_dispatch` 时运行（普通 `main` 分支提交不会消耗打包额度）：
+工作流文件位于 [.github/workflows/build-macos.yml](.github/workflows/build-macos.yml)，会读取 [build-targets.config.json](build-targets.config.json) 中的平台开关（默认仅构建 iPhone `.ipa`），仅在**推送 `v*` 标签**或手动触发 `workflow_dispatch` 时运行（普通 `main` 分支提交不会消耗打包额度）：
 
 ```bash
 git tag v3.x.x
 git push origin v3.x.x
 ```
 
-运行完成后，会自动并行打包 macOS（arm64 + x64）、Windows（x64）、iOS（`.ipa`）与 Android（`.apk`）并汇总发布到同一个 GitHub Release 页面。
+标签打包完成后，构建产物会直接发布到对应的 GitHub Release 页面；如需按需开启 macOS、Windows 或 Android 打包，可参考 [BUILD_TARGETS.md](BUILD_TARGETS.md)。
