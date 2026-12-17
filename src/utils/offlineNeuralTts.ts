@@ -275,6 +275,11 @@ let rejectWorkerReady: ((err: Error) => void) | null = null;
 let workerInitPromise: Promise<void> | null = null;
 let resolveWorkerInit: (() => void) | null = null;
 let rejectWorkerInit: ((err: Error) => void) | null = null;
+let workerSessionReady = false;
+
+export function isNeuralModelReady(): boolean {
+  return workerSessionReady || sessionCache.has('vits-zh-hf-fanchen-C');
+}
 
 const workerPendingJobs = new Map<
   string,
@@ -289,6 +294,7 @@ function canUseTtsWorker(): boolean {
 function failAndTerminateWorker(reason: string): void {
   const err = new Error(reason);
   workerFailed = true;
+  workerSessionReady = false;
   if (ttsWorkerInstance) {
     try {
       ttsWorkerInstance.terminate();
@@ -358,6 +364,7 @@ function ensureTtsWorkerReady(): Promise<Worker> {
 
         if (data.type === 'initResult') {
           if (data.ok) {
+            workerSessionReady = true;
             const res = resolveWorkerInit;
             resolveWorkerInit = null;
             rejectWorkerInit = null;
@@ -559,7 +566,7 @@ export async function prewarmNeuralModels(modelIds: string[]): Promise<void> {
     try {
       if (id === 'vits-zh-hf-fanchen-C') {
         if (canUseTtsWorker()) {
-          void ensureTtsWorkerInitialized().catch(() => {});
+          await ensureTtsWorkerInitialized().catch(() => {});
         }
         continue;
       }
@@ -603,6 +610,7 @@ async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedS
       const modelBuf = await fetchLocalAssetBuffer('vits-zh-hf-fanchen-C.onnx');
       const session = await ort.InferenceSession.create(new Uint8Array(modelBuf), {
         executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
       });
       return {
         kind: 'fanchen',
@@ -632,6 +640,7 @@ async function getOrLoadNeuralSession(requestedModelId: string): Promise<LoadedS
 
     const session = await ort.InferenceSession.create(new Uint8Array(modelBuf), {
       executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
     });
     return { kind: 'piper', config, session };
   })();
@@ -850,7 +859,14 @@ export async function synthesizeOfflineNeuralWav(params: {
       pcmChunks.push(
         postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
       );
-      pcmChunks.push(new Float32Array(Math.floor(sampleRate * prosody.pauseSec)));
+      const isCommaEnd = /[，、；：,;:]\s*$/.test(sent.trim());
+      const tailPauseSec =
+        sIdx === sentences.length - 1
+          ? isCommaEnd
+            ? 0.02
+            : Math.min(0.06, prosody.pauseSec)
+          : prosody.pauseSec;
+      pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       await new Promise((r) => window.setTimeout(r, 0));
     }
   } else {
@@ -901,7 +917,14 @@ export async function synthesizeOfflineNeuralWav(params: {
       pcmChunks.push(
         postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
       );
-      pcmChunks.push(new Float32Array(Math.floor(sampleRate * prosody.pauseSec)));
+      const isCommaEnd = /[，、；：,;:]\s*$/.test(sent.trim());
+      const tailPauseSec =
+        sIdx === sentences.length - 1
+          ? isCommaEnd
+            ? 0.02
+            : Math.min(0.06, prosody.pauseSec)
+          : prosody.pauseSec;
+      pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       await new Promise((r) => window.setTimeout(r, 0));
     }
   }

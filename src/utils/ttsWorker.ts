@@ -42,6 +42,7 @@ async function handleInit(wasmBinary: ArrayBuffer, modelBuffer: ArrayBuffer): Pr
       }
       sessionPromise = ort.InferenceSession.create(new Uint8Array(modelBuffer), {
         executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
       });
     }
     await sessionPromise;
@@ -124,7 +125,14 @@ async function processQueue() {
         pcmChunks.push(
           postProcessSentencePcm(rawPcm, sampleRate, sentPitch, job.dspProfile || 'none', prosody)
         );
-        pcmChunks.push(new Float32Array(Math.floor(sampleRate * prosody.pauseSec)));
+        const isCommaEnd = /[，、；：,;:]\s*$/.test(sent.trim());
+        const tailPauseSec =
+          sIdx === sentences.length - 1
+            ? isCommaEnd
+              ? 0.02
+              : Math.min(0.06, prosody.pauseSec)
+            : prosody.pauseSec;
+        pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       }
 
       if (cancelledIds.has(job.id)) {

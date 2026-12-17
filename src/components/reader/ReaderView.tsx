@@ -59,6 +59,7 @@ import {
   analyzeBookCharacters,
   cancelPendingTtsSynthesis,
   getVoicePreset,
+  isNeuralModelReady,
   MOOD_LABELS,
   playPreparedTtsBlob,
   playTtsSegment,
@@ -157,6 +158,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
   const [currentMood, setCurrentMood] = useState<SentenceMood>('neutral');
   const [ttsStatusHint, setTtsStatusHint] = useState('');
+  const [activeTtsHighlight, setActiveTtsHighlight] = useState<{
+    chapterIndex: number;
+    text: string;
+    segmentIndex: number;
+    totalSegments: number;
+  } | null>(null);
+  const lastHighlightedIdxRef = useRef(-1);
+  const lastHighlightedChapterRef = useRef(-1);
   const [testingCharName, setTestingCharName] = useState<string | null>(null);
   const [newCharName, setNewCharName] = useState('');
   const ttsAbortRef = useRef(false);
@@ -673,21 +682,142 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     );
   }, [currentChapter?.plainText, charVoices, ttsPresetId, ttsConfig.multiRoleEnabled]);
 
-  // Silent background Worker model prewarm ONLY (no main-thread blocking or queue congestion before playback!)
+  // Silent background Worker model prewarm + pre-synthesize first 3 upcoming clauses so Play starts instantaneously
   useEffect(() => {
     if (loading || pdfBuffer || comicPages || ttsPlaying || currentChapterSegments.length === 0) return;
     if (ttsConfig.provider && ttsConfig.provider !== 'offline_neural' && (ttsConfig.provider as string) !== 'edge_neural') {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      prewarmTtsModelsForSegments(currentChapterSegments);
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        await prewarmTtsModelsForSegments(currentChapterSegments);
+        if (cancelled || !isNeuralModelReady()) return;
+
+        const resume = ttsResumeRef.current;
+        const startIdx =
+          resume && resume.chapterIndex === chapterIdx
+            ? Math.max(0, Math.min(currentChapterSegments.length - 1, resume.segmentIndex))
+            : 0;
+
+        for (let offset = 0; offset < 3; offset++) {
+          if (cancelled) break;
+          const seg = currentChapterSegments[startIdx + offset];
+          if (!seg || !seg.text.trim()) continue;
+          const preset = getVoicePreset(seg.voicePresetId);
+          await prepareTtsSegmentAudio(
+            seg.text,
+            preset,
+            ttsConfig,
+            ttsRateRef.current,
+            seg.speaker !== '旁白' || Boolean(seg.contextCue),
+            'low',
+            seg.contextCue,
+            seg.prevMood
+          ).catch(() => null);
+        }
+      } catch {
+        // ignore prewarm failure
+      }
     }, 500);
 
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [loading, pdfBuffer, comicPages, ttsPlaying, chapterIdx, currentChapterSegments, ttsConfig]);
+
+  // Highlight currently read paragraph & smoothly scroll it into view
+  useEffect(() => {
+    const container = contentRef.current;
+    if (!container) return;
+
+    const prevEls = container.querySelectorAll('.reeden-tts-active');
+    prevEls.forEach((el) => el.classList.remove('reeden-tts-active'));
+
+    if (!activeTtsHighlight) {
+      lastHighlightedIdxRef.current = -1;
+      lastHighlightedChapterRef.current = -1;
+      return;
+    }
+
+    if (lastHighlightedChapterRef.current !== activeTtsHighlight.chapterIndex) {
+      lastHighlightedChapterRef.current = activeTtsHighlight.chapterIndex;
+      lastHighlightedIdxRef.current = -1;
+    }
+
+    const targetRoot: Element | null =
+      readerSettings.readingMode === 'vertical-rl'
+        ? activeTtsHighlight.chapterIndex === chapterIdx
+          ? container.querySelector('.reeden-prose')
+          : null
+        : container.querySelector(`section[data-chapter-idx="${activeTtsHighlight.chapterIndex}"]`);
+
+    if (!targetRoot) return;
+
+    const norm = (s: string) => s.replace(/[\s“”"「」『』‘’']/g, '');
+    const rawSeg =
+      readerSettings.chineseConversion !== 'none'
+        ? convertChinese(activeTtsHighlight.text, readerSettings.chineseConversion)
+        : activeTtsHighlight.text;
+    const segNorm = norm(rawSeg);
+    if (!segNorm) return;
+    const probe = segNorm.slice(0, 14);
+
+    const leafSelector = 'p, div, h1, h2, h3, h4, h5, h6, li, blockquote';
+    const blocks = Array.from(targetRoot.querySelectorAll(leafSelector))
+      .filter((el) => !el.querySelector(leafSelector))
+      .map((el) => ({ el, text: norm(el.textContent || '') }))
+      .filter((item) => item.text.length > 0);
+
+    if (blocks.length === 0) return;
+
+    const matches: number[] = [];
+    for (let idx = 0; idx < blocks.length; idx++) {
+      const bText = blocks[idx].text;
+      if (
+        bText.includes(segNorm) ||
+        (bText.length >= 2 && segNorm.includes(bText)) ||
+        (probe.length >= 6 && bText.includes(probe))
+      ) {
+        matches.push(idx);
+      }
+    }
+    if (matches.length === 0) return;
+
+    const expectedIdx = Math.round(
+      (activeTtsHighlight.segmentIndex / Math.max(1, activeTtsHighlight.totalSegments)) *
+        (blocks.length - 1)
+    );
+    const forwardMatches = matches.filter((idx) => idx >= lastHighlightedIdxRef.current);
+    const pool = forwardMatches.length > 0 ? forwardMatches : matches;
+    let chosenIdx = pool[0];
+    let bestDist = Math.abs(chosenIdx - expectedIdx);
+    for (const idx of pool) {
+      const dist = Math.abs(idx - expectedIdx);
+      if (dist < bestDist) {
+        bestDist = dist;
+        chosenIdx = idx;
+      }
+    }
+
+    lastHighlightedIdxRef.current = chosenIdx;
+    const chosenEl = blocks[chosenIdx].el;
+    chosenEl.classList.add('reeden-tts-active');
+
+    const elRect = chosenEl.getBoundingClientRect();
+    const cRect = container.getBoundingClientRect();
+    if (elRect.top < cRect.top + 48 || elRect.bottom > cRect.bottom - 48) {
+      chosenEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+  }, [
+    activeTtsHighlight,
+    renderedChapters,
+    chapterIdx,
+    readerSettings.readingMode,
+    readerSettings.chineseConversion,
+  ]);
 
   const runTtsSegments = async (
     segments: TtsSegment[],
@@ -702,6 +832,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const playChapterIdx = options?.chapterIndex ?? chapterIdx;
     const startOffset = options?.startOffset ?? 0;
     const shouldPersist = options?.persistResume !== false;
+    const totalChapterSegments = Math.max(1, startOffset + segments.length);
 
     prewarmTtsModelsForSegments(segments);
 
@@ -756,14 +887,37 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const preset = getVoicePreset(seg.voicePresetId);
         setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
         setCurrentMood(seg.mood || 'neutral');
+        setActiveTtsHighlight({
+          chapterIndex: playChapterIdx,
+          text: seg.text,
+          segmentIndex: absSegIdx,
+          totalSegments: totalChapterSegments,
+        });
 
-        // Pipeline: current segment high-priority + next 2 segments pre-synthesized in background Worker
+        // Pipeline: current segment high-priority + next 8 clauses pre-synthesized in FIFO background Worker
         schedulePrefetch(i, 'high');
-        schedulePrefetch(i + 1, 'low');
-        schedulePrefetch(i + 2, 'low');
+        for (let ahead = 1; ahead <= 8; ahead++) {
+          schedulePrefetch(i + ahead, 'low');
+        }
 
-        setTtsStatusHint(lang === 'zh' ? '合成中...' : 'Synthesizing...');
+        let hintTimer: number | undefined;
+        if (sessionId === ttsSessionIdRef.current) {
+          hintTimer = window.setTimeout(() => {
+            if (sessionId === ttsSessionIdRef.current && !ttsAbortRef.current) {
+              setTtsStatusHint(
+                !isNeuralModelReady()
+                  ? lang === 'zh'
+                    ? '加载语音模型...'
+                    : 'Loading voice...'
+                  : lang === 'zh'
+                  ? '合成中...'
+                  : 'Synthesizing...'
+              );
+            }
+          }, 220);
+        }
         const preparedBlob = await prefetchMap.get(i)!;
+        if (hintTimer !== undefined) window.clearTimeout(hintTimer);
         prefetchMap.delete(i);
         if (sessionId === ttsSessionIdRef.current) {
           setTtsStatusHint('');
@@ -804,6 +958,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setTtsPaused(false);
         setCurrentSpeakerLabel('');
         setCurrentMood('neutral');
+        setActiveTtsHighlight(null);
+        lastHighlightedIdxRef.current = -1;
       }
     } catch (err) {
       console.error('[TTS] playback loop error:', err);
@@ -812,6 +968,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setTtsPaused(false);
         setCurrentSpeakerLabel('');
         setCurrentMood('neutral');
+        setActiveTtsHighlight(null);
+        lastHighlightedIdxRef.current = -1;
       }
     } finally {
       prefetchMap.clear();
@@ -842,11 +1000,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setCurrentSpeakerLabel('');
     setCurrentMood('neutral');
     setTtsStatusHint('');
+    setActiveTtsHighlight(null);
+    lastHighlightedIdxRef.current = -1;
   };
 
   const startTtsAt = async (targetChapIdx: number, targetSegIdx: number) => {
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
+    lastHighlightedIdxRef.current = -1;
     stopAllTtsPlayback();
     unlockAudioOnUserGesture();
     await new Promise((r) => window.setTimeout(r, 25));
@@ -893,6 +1054,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const playSelectedText = async (selectedText: string) => {
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
+    lastHighlightedIdxRef.current = -1;
     stopAllTtsPlayback();
     unlockAudioOnUserGesture();
     await new Promise((r) => window.setTimeout(r, 25));
@@ -913,48 +1075,75 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const startTtsFromSelection = async (selectedText: string) => {
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
+    lastHighlightedIdxRef.current = -1;
     stopAllTtsPlayback();
     unlockAudioOnUserGesture();
     await new Promise((r) => window.setTimeout(r, 25));
 
-    const chapterText = currentChapter?.plainText || '';
-    if (!chapterText) return;
-
     const multiRole = ttsConfig.multiRoleEnabled !== false && charVoices.length > 1;
-    const allSegments = segmentChapterForMultiRole(chapterText, charVoices, ttsPresetId, multiRole);
-    if (allSegments.length === 0) return;
-
     const normalize = (s: string) => s.replace(/[\s“”"「」『』]/g, '');
     const needle = normalize(selectedText);
-    const probe = needle.slice(0, 14);
+    const probe = needle.slice(0, 10);
+    const toNorm = (t: string) =>
+      normalize(
+        readerSettings.chineseConversion !== 'none'
+          ? convertChinese(t, readerSettings.chineseConversion)
+          : t
+      );
 
-    let startIdx = -1;
-    if (probe) {
-      const toNorm = (t: string) =>
-        normalize(
-          readerSettings.chineseConversion !== 'none'
-            ? convertChinese(t, readerSettings.chineseConversion)
-            : t
-        );
-      // Pass 1: Direct match inside a single segment
-      startIdx = allSegments.findIndex((seg) => {
+    const findStartInSegments = (segs: TtsSegment[]): number => {
+      if (!probe) return -1;
+      let idxFound = segs.findIndex((seg) => {
         const segNorm = toNorm(seg.text);
         return segNorm.includes(probe) || (segNorm.length >= 3 && needle.includes(segNorm));
       });
-      // Pass 2: Cross-segment boundary fallback (if selection spans narration + quote)
-      if (startIdx < 0) {
-        startIdx = allSegments.findIndex((seg, idx) => {
+      if (idxFound < 0) {
+        idxFound = segs.findIndex((seg, idx) => {
           const segNorm = toNorm(seg.text);
-          const nextNorm = idx + 1 < allSegments.length ? toNorm(allSegments[idx + 1].text) : '';
-          return (segNorm + nextNorm).includes(probe);
+          const nextNorm = idx + 1 < segs.length ? toNorm(segs[idx + 1].text) : '';
+          const thirdNorm = idx + 2 < segs.length ? toNorm(segs[idx + 2].text) : '';
+          return (segNorm + nextNorm + thirdNorm).includes(probe);
         });
       }
+      return idxFound;
+    };
+
+    let targetChapIdx = chapterIdx;
+    let targetSegments: TtsSegment[] = currentChapter?.plainText
+      ? segmentChapterForMultiRole(currentChapter.plainText, charVoices, ttsPresetId, multiRole)
+      : [];
+    let startIdx = targetSegments.length > 0 ? findStartInSegments(targetSegments) : -1;
+
+    // Fallback: search adjacent rendered chapters in continuous scroll mode
+    if (startIdx < 0) {
+      const candidateIndices = Array.from(
+        new Set([
+          ...Array.from({ length: loadedRange[1] - loadedRange[0] + 1 }, (_, k) => loadedRange[0] + k),
+          chapterIdx + 1,
+          chapterIdx - 1,
+        ])
+      ).filter((idx) => idx >= 0 && idx < chapters.length && idx !== chapterIdx);
+
+      for (const candIdx of candidateIndices) {
+        const candText = chapters[candIdx]?.plainText || '';
+        if (!candText) continue;
+        const candSegs = segmentChapterForMultiRole(candText, charVoices, ttsPresetId, multiRole);
+        const found = findStartInSegments(candSegs);
+        if (found >= 0) {
+          targetChapIdx = candIdx;
+          targetSegments = candSegs;
+          startIdx = found;
+          break;
+        }
+      }
     }
+
+    if (targetSegments.length === 0) return;
     if (startIdx < 0) startIdx = 0;
 
-    persistTtsResume(chapterIdx, startIdx, allSegments[startIdx]?.text);
-    await runTtsSegments(allSegments.slice(startIdx), {
-      chapterIndex: chapterIdx,
+    persistTtsResume(targetChapIdx, startIdx, targetSegments[startIdx]?.text);
+    await runTtsSegments(targetSegments.slice(startIdx), {
+      chapterIndex: targetChapIdx,
       startOffset: startIdx,
       persistResume: true,
       autoContinueNext: true,
@@ -1156,7 +1345,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             style={{
               paddingLeft: readerSettings.readingMode === 'vertical-rl' ? undefined : `${Math.min(readerSettings.marginX, window.innerWidth < 640 ? 22 : readerSettings.marginX)}px`,
               paddingRight: readerSettings.readingMode === 'vertical-rl' ? undefined : `${Math.min(readerSettings.marginX, window.innerWidth < 640 ? 22 : readerSettings.marginX)}px`,
-            }}
+              '--tts-highlight-bg': `${theme.accent}26`,
+            } as React.CSSProperties}
           >
             {readerSettings.customCss && <style>{readerSettings.customCss}</style>}
 

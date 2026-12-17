@@ -8,6 +8,7 @@ import {
 import {
   BundledNeuralModelId,
   cancelPendingTtsSynthesis,
+  isNeuralModelReady,
   playBlobWithSharedAudio,
   prewarmNeuralModels,
   stopSharedAudio,
@@ -16,7 +17,7 @@ import {
   VoiceDspProfile,
 } from './offlineNeuralTts';
 
-export { analyzeSentenceProsody, MOOD_LABELS };
+export { analyzeSentenceProsody, isNeuralModelReady, MOOD_LABELS };
 export type { SentenceMood };
 
 export interface VoicePreset {
@@ -1235,6 +1236,77 @@ function findSpeakerInNarration(
   return hits[0].ch;
 }
 
+/** Split overly long narration or dialogue into <= maxChars chunks so first-audio & streaming stay ahead of playback */
+function splitLongSegmentText(text: string, maxChars = 26): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const out: string[] = [];
+  const pushHard = (s: string) => {
+    const t = s.trim();
+    if (!t) return;
+    if (t.length <= maxChars) {
+      out.push(t);
+      return;
+    }
+    const subClauses = t.match(/[^，；：,;]+[，；：,;]*/g) || [t];
+    let subCur = '';
+    for (const sc of subClauses) {
+      if ((subCur + sc).length <= maxChars) {
+        subCur += sc;
+      } else {
+        if (subCur.trim()) out.push(subCur.trim());
+        if (sc.trim().length > maxChars) {
+          const trimmedSc = sc.trim();
+          for (let pos = 0; pos < trimmedSc.length; pos += maxChars) {
+            out.push(trimmedSc.slice(pos, pos + maxChars));
+          }
+          subCur = '';
+        } else {
+          subCur = sc;
+        }
+      }
+    }
+    if (subCur.trim()) out.push(subCur.trim());
+  };
+
+  const sentences = clean.match(/[^。！？；.!?\n]+[。！？；.!?]*/g) || [clean];
+  let cur = '';
+  for (const sent of sentences) {
+    if ((cur + sent).length <= maxChars) {
+      cur += sent;
+    } else {
+      if (cur.trim()) out.push(cur.trim());
+      if (sent.trim().length > maxChars) {
+        pushHard(sent);
+        cur = '';
+      } else {
+        cur = sent;
+      }
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+
+  if (out.length > 1) {
+    const mergedOut: string[] = [];
+    for (const item of out) {
+      if (
+        mergedOut.length > 0 &&
+        item.length < 6 &&
+        !/[！？…!?]$/.test(mergedOut[mergedOut.length - 1]) &&
+        mergedOut[mergedOut.length - 1].length + item.length <= 32
+      ) {
+        mergedOut[mergedOut.length - 1] += item;
+      } else {
+        mergedOut.push(item);
+      }
+    }
+    return mergedOut;
+  }
+  return out;
+}
+
 /** Splits chapter text into Narrator vs Character Dialogue segments for Multi-Role playback */
 export function segmentChapterForMultiRole(
   plainText: string,
@@ -1272,24 +1344,28 @@ export function segmentChapterForMultiRole(
   };
 
   if (!multiRoleEnabled || namedChars.length === 0) {
-    return paragraphs.map((p) => {
+    const simpleSegments: TtsSegment[] = [];
+    for (const p of paragraphs) {
       const hasQuote = /[“"「]/.test(p);
       const cue = hasQuote && pendingLeadInText ? pendingLeadInText : undefined;
-      const { mood, prevMood: segPrevMood } = advanceMood(p, hasQuote, cue);
+      for (const piece of splitLongSegmentText(p, 26)) {
+        const { mood, prevMood: segPrevMood } = advanceMood(piece, hasQuote, cue);
+        simpleSegments.push({
+          text: piece,
+          speaker: '旁白',
+          voicePresetId: narratorPreset,
+          contextCue: cue,
+          prevMood: segPrevMood,
+          mood,
+        });
+      }
       if (LEADING_QUOTE_END_RE.test(p) || new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(p)) {
         pendingLeadInText = p.slice(-80);
       } else {
         pendingLeadInText = '';
       }
-      return {
-        text: p,
-        speaker: '旁白',
-        voicePresetId: narratorPreset,
-        contextCue: cue,
-        prevMood: segPrevMood,
-        mood,
-      };
-    });
+    }
+    return simpleSegments;
   }
 
   const segments: TtsSegment[] = [];
@@ -1316,14 +1392,16 @@ export function segmentChapterForMultiRole(
         }
       }
       pendingLeadInText = endsWithLeadIn ? para.slice(-80) : '';
-      const { mood, prevMood: segPrevMood } = advanceMood(para, false);
-      segments.push({
-        text: para,
-        speaker: '旁白',
-        voicePresetId: narratorPreset,
-        prevMood: segPrevMood,
-        mood,
-      });
+      for (const piece of splitLongSegmentText(para, 26)) {
+        const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
+        segments.push({
+          text: piece,
+          speaker: '旁白',
+          voicePresetId: narratorPreset,
+          prevMood: segPrevMood,
+          mood,
+        });
+      }
       continue;
     }
 
@@ -1343,14 +1421,16 @@ export function segmentChapterForMultiRole(
           }
         }
         pendingLeadInText = endsWithLeadIn ? part.slice(-80) : '';
-        const { mood, prevMood: segPrevMood } = advanceMood(part, false);
-        segments.push({
-          text: part,
-          speaker: '旁白',
-          voicePresetId: narratorPreset,
-          prevMood: segPrevMood,
-          mood,
-        });
+        for (const piece of splitLongSegmentText(part, 26)) {
+          const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
+          segments.push({
+            text: piece,
+            speaker: '旁白',
+            voicePresetId: narratorPreset,
+            prevMood: segPrevMood,
+            mood,
+          });
+        }
       } else {
         // Determine speaker for this quote:
         // 1) Nearest narration right before this quote
@@ -1378,24 +1458,17 @@ export function segmentChapterForMultiRole(
         pendingLeadInText = '';
 
         const cleanQuote = part.replace(/^[“"「]|[”"」]$/g, '');
-        const { mood, prevMood: segPrevMood } = advanceMood(cleanQuote, true, contextCue);
-
+        const quotePieces = splitLongSegmentText(cleanQuote, 26);
         if (sp) {
           lastSpeaker = sp;
           pendingQuoteSpeaker = null;
+        }
+        for (const piece of quotePieces) {
+          const { mood, prevMood: segPrevMood } = advanceMood(piece, true, contextCue);
           segments.push({
-            text: cleanQuote,
-            speaker: sp.name,
-            voicePresetId: sp.voicePresetId,
-            contextCue,
-            prevMood: segPrevMood,
-            mood,
-          });
-        } else {
-          segments.push({
-            text: cleanQuote,
-            speaker: '旁白',
-            voicePresetId: narratorPreset,
+            text: piece,
+            speaker: sp ? sp.name : '旁白',
+            voicePresetId: sp ? sp.voicePresetId : narratorPreset,
             contextCue,
             prevMood: segPrevMood,
             mood,
@@ -1433,9 +1506,9 @@ export function stopAllTtsPlayback() {
 export { unlockAudioOnUserGesture, cancelPendingTtsSynthesis };
 
 /** Prewarm all bundled neural models required by upcoming TTS segments */
-export function prewarmTtsModelsForSegments(segments: TtsSegment[]): void {
+export async function prewarmTtsModelsForSegments(segments: TtsSegment[]): Promise<void> {
   const modelIds = segments.slice(0, 10).map((seg) => getVoicePreset(seg.voicePresetId).neuralModelId);
-  void prewarmNeuralModels(modelIds);
+  await prewarmNeuralModels(modelIds);
 }
 
 /** Synthesize audio Blob in background ahead of playback (returns null when using system speechSynthesis fallback) */

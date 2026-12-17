@@ -154,6 +154,14 @@ body,
   transform: scale(1.14);
 }
 
+.reeden-prose .reeden-tts-active {
+  background-color: var(--tts-highlight-bg, rgba(177, 69, 48, 0.16));
+  border-radius: 6px;
+  box-shadow: -6px 0 0 2px var(--tts-highlight-bg, rgba(177, 69, 48, 0.16)),
+              6px 0 0 2px var(--tts-highlight-bg, rgba(177, 69, 48, 0.16));
+  transition: background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
 .reeden-prose img {
   max-width: 100%;
   height: auto;
