@@ -13,7 +13,8 @@
     "build": "npm run build:web && npm run build:electron",
     "package:mac": "npm run build && electron-builder --mac --arm64",
     "package:mac:universal": "npm run build && electron-builder --mac --arm64 --x64",
-    "package:dir": "npm run build && electron-builder --mac --dir"
+    "package:dir": "npm run build && electron-builder --mac --dir",
+    "package:ios": "node scripts/package-ios.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.2.0",
