@@ -2,9 +2,10 @@ import * as ort from 'onnxruntime-web/wasm';
 import {
   analyzeSentenceProsody,
   encodePcmToWavBuffer,
-  normalizePcm,
+  limitPcmSoft,
   phonemizeFanchenBopomofo,
   postProcessSentencePcm,
+  SentenceMood,
   splitSentences,
   VoiceDspProfile,
 } from './ttsDspShared';
@@ -18,6 +19,8 @@ export interface WorkerSynthesizePayload {
   expressiveness: number;
   dspProfile: VoiceDspProfile;
   isDialogue: boolean;
+  contextCue?: string;
+  prevMood?: SentenceMood;
   priority: 'high' | 'low';
 }
 
@@ -89,17 +92,22 @@ async function processQueue() {
 
       const sentences = splitSentences(job.text);
       const pcmChunks: Float32Array[] = [];
+      let runningMood: SentenceMood = job.prevMood || 'neutral';
 
-      for (const sent of sentences) {
+      for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+        const sent = sentences[sIdx];
         if (cancelledIds.has(job.id)) break;
-        const tokenIds = phonemizeFanchenBopomofo(sent);
+        const cueForSent = job.isDialogue || sIdx === 0 ? job.contextCue : undefined;
+        const prosody = analyzeSentenceProsody(sent, job.isDialogue, cueForSent, runningMood);
+        if (prosody.mood !== 'neutral') runningMood = prosody.mood;
+
+        const tokenIds = phonemizeFanchenBopomofo(sent, prosody.punctuationHint);
         if (tokenIds.length === 0) continue;
 
-        const prosody = analyzeSentenceProsody(sent, job.isDialogue);
         const sentPitch = job.pitchRatio * prosody.pitchScale;
         const lengthScale = (baseLength / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-        const noiseScale = Math.min(0.88, baseNoise + prosody.noiseBoost);
-        const noiseScaleW = Math.min(0.95, baseNoiseW + prosody.noiseWBoost);
+        const noiseScale = Math.max(0.58, Math.min(0.92, baseNoise + prosody.noiseBoost));
+        const noiseScaleW = Math.max(0.72, Math.min(1.06, baseNoiseW + prosody.noiseWBoost));
 
         const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
         const feeds: Record<string, ort.Tensor> = {
@@ -137,7 +145,7 @@ async function processQueue() {
         merged.set(c, off);
         off += c.length;
       }
-      const wavBuf = encodePcmToWavBuffer(normalizePcm(merged), sampleRate);
+      const wavBuf = encodePcmToWavBuffer(limitPcmSoft(merged), sampleRate);
       (self as any).postMessage({ type: 'result', id: job.id, wavBuffer: wavBuf }, [wavBuf]);
     } catch (err: any) {
       (self as any).postMessage({

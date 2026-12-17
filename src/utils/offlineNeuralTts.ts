@@ -5,9 +5,10 @@ import { pinyin } from 'pinyin-pro';
 import {
   analyzeSentenceProsody,
   encodePcmToWavBuffer,
-  normalizePcm,
+  limitPcmSoft,
   phonemizeFanchenBopomofo,
   postProcessSentencePcm,
+  SentenceMood,
   splitSentences,
   VoiceDspProfile,
 } from './ttsDspShared';
@@ -461,6 +462,8 @@ async function runInTtsWorker(params: {
   expressiveness: number;
   dspProfile: VoiceDspProfile;
   isDialogue: boolean;
+  contextCue?: string;
+  prevMood?: SentenceMood;
   priority: 'high' | 'low';
 }): Promise<Blob | null> {
   await ensureTtsWorkerInitialized();
@@ -736,20 +739,30 @@ export async function synthesizeOfflineNeuralWav(params: {
   expressiveness?: number;
   dspProfile?: VoiceDspProfile;
   isDialogue?: boolean;
+  contextCue?: string;
+  prevMood?: SentenceMood;
   priority?: 'high' | 'low';
 }): Promise<Blob> {
   const normalizedModelId =
     params.modelId === 'zh_CN-chaowen-medium' ? 'vits-zh-hf-fanchen-C' : params.modelId;
   const effectiveSpeed = Math.max(0.4, Math.min(2.0, params.rateMultiplier));
   const cleanInput = params.text.trim();
+  const segProsody = analyzeSentenceProsody(
+    cleanInput,
+    params.isDialogue,
+    params.contextCue,
+    params.prevMood
+  );
   const cacheKey = [
-    'v2',
+    'v3',
     normalizedModelId,
     params.speakerId ?? 0,
     params.pitchRatio.toFixed(3),
     effectiveSpeed.toFixed(2),
     params.dspProfile || 'none',
     params.isDialogue ? 'd' : 'n',
+    segProsody.mood,
+    Math.round(segProsody.intensity * 4),
     cleanInput,
   ].join('|');
 
@@ -773,6 +786,8 @@ export async function synthesizeOfflineNeuralWav(params: {
         expressiveness: params.expressiveness ?? 1.0,
         dspProfile: params.dspProfile || 'none',
         isDialogue: Boolean(params.isDialogue),
+        contextCue: params.contextCue,
+        prevMood: params.prevMood,
         priority: params.priority || 'high',
       });
       if (workerBlob && workerBlob.size > 44) {
@@ -795,6 +810,7 @@ export async function synthesizeOfflineNeuralWav(params: {
   const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
   const sentences = splitSentences(cleanInput);
   const pcmChunks: Float32Array[] = [];
+  let runningMood: SentenceMood = params.prevMood || 'neutral';
 
   if (kind === 'fanchen') {
     const sid = params.speakerId ?? 60;
@@ -802,18 +818,22 @@ export async function synthesizeOfflineNeuralWav(params: {
     const baseNoise = Math.min(0.76, 0.7 * (params.expressiveness ?? 1.0));
     const baseNoiseW = 0.85;
 
-    for (const sent of sentences) {
+    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+      const sent = sentences[sIdx];
       if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
         return new Blob([], { type: 'audio/wav' });
       }
-      const tokenIds = phonemizeFanchenBopomofo(sent);
+      const cueForSent = params.isDialogue || sIdx === 0 ? params.contextCue : undefined;
+      const prosody = analyzeSentenceProsody(sent, params.isDialogue, cueForSent, runningMood);
+      if (prosody.mood !== 'neutral') runningMood = prosody.mood;
+
+      const tokenIds = phonemizeFanchenBopomofo(sent, prosody.punctuationHint);
       if (tokenIds.length === 0) continue;
 
-      const prosody = analyzeSentenceProsody(sent, params.isDialogue);
       const sentPitch = params.pitchRatio * prosody.pitchScale;
       const lengthScale = (baseLength / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-      const noiseScale = Math.min(0.88, baseNoise + prosody.noiseBoost);
-      const noiseScaleW = Math.min(0.95, baseNoiseW + prosody.noiseWBoost);
+      const noiseScale = Math.max(0.58, Math.min(0.92, baseNoise + prosody.noiseBoost));
+      const noiseScaleW = Math.max(0.72, Math.min(1.06, baseNoiseW + prosody.noiseWBoost));
 
       const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
       const feeds: Record<string, ort.Tensor> = {
@@ -845,7 +865,8 @@ export async function synthesizeOfflineNeuralWav(params: {
       : Math.min(0.7, baseNoiseCfg * (params.expressiveness ?? 1.02));
     const baseNoiseW = isPinyinModel ? Math.min(0.55, baseNoiseWCfg * 0.95) : Math.min(0.8, baseNoiseWCfg * 0.96);
 
-    for (const sent of sentences) {
+    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+      const sent = sentences[sIdx];
       if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
         return new Blob([], { type: 'audio/wav' });
       }
@@ -855,11 +876,14 @@ export async function synthesizeOfflineNeuralWav(params: {
           : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
       if (!phonemeIds || phonemeIds.length === 0) continue;
 
-      const prosody = analyzeSentenceProsody(sent, params.isDialogue);
+      const cueForSent = params.isDialogue || sIdx === 0 ? params.contextCue : undefined;
+      const prosody = analyzeSentenceProsody(sent, params.isDialogue, cueForSent, runningMood);
+      if (prosody.mood !== 'neutral') runningMood = prosody.mood;
+
       const sentPitch = params.pitchRatio * prosody.pitchScale;
       const lengthScale = (baseLengthCfg / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-      const noiseScale = Math.min(0.84, baseNoise + prosody.noiseBoost * 0.85);
-      const noiseW = Math.min(0.92, baseNoiseW + prosody.noiseWBoost * 0.85);
+      const noiseScale = Math.min(0.9, baseNoise + prosody.noiseBoost * 0.85);
+      const noiseW = Math.min(1.0, baseNoiseW + prosody.noiseWBoost * 0.85);
 
       const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
       const feeds: Record<string, ort.Tensor> = {
@@ -890,7 +914,7 @@ export async function synthesizeOfflineNeuralWav(params: {
     merged.set(c, off);
     off += c.length;
   }
-  const wavBlob = new Blob([encodePcmToWavBuffer(normalizePcm(merged), sampleRate)], { type: 'audio/wav' });
+  const wavBlob = new Blob([encodePcmToWavBuffer(limitPcmSoft(merged), sampleRate)], { type: 'audio/wav' });
   setMemCachedAudio(cacheKey, wavBlob);
   void setIdbCachedAudio(cacheKey, wavBlob);
   return wavBlob;

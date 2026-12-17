@@ -59,6 +59,7 @@ import {
   analyzeBookCharacters,
   cancelPendingTtsSynthesis,
   getVoicePreset,
+  MOOD_LABELS,
   playPreparedTtsBlob,
   playTtsSegment,
   prepareTtsSegmentAudio,
@@ -66,6 +67,7 @@ import {
   ROLE_TYPE_LABELS,
   roleTypeToDefaultPreset,
   segmentChapterForMultiRole,
+  SentenceMood,
   speakWithSystemMandarinFallback,
   stopAllTtsPlayback,
   TtsSegment,
@@ -153,6 +155,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [charVoices, setCharVoices] = useState<BookCharacterVoice[]>(book.characterVoices || []);
   const [charSearchQuery, setCharSearchQuery] = useState('');
   const [currentSpeakerLabel, setCurrentSpeakerLabel] = useState('');
+  const [currentMood, setCurrentMood] = useState<SentenceMood>('neutral');
   const [ttsStatusHint, setTtsStatusHint] = useState('');
   const [testingCharName, setTestingCharName] = useState<string | null>(null);
   const [newCharName, setNewCharName] = useState('');
@@ -725,8 +728,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           preset,
           ttsConfig,
           ttsRateRef.current,
-          seg.speaker !== '旁白',
-          priority
+          seg.speaker !== '旁白' || Boolean(seg.contextCue),
+          priority,
+          seg.contextCue,
+          seg.prevMood
         ).catch(() => null)
       );
     };
@@ -750,6 +755,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
         const preset = getVoicePreset(seg.voicePresetId);
         setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
+        setCurrentMood(seg.mood || 'neutral');
 
         // Pipeline: current segment high-priority + next 2 segments pre-synthesized in background Worker
         schedulePrefetch(i, 'high');
@@ -797,6 +803,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setTtsPlaying(false);
         setTtsPaused(false);
         setCurrentSpeakerLabel('');
+        setCurrentMood('neutral');
       }
     } catch (err) {
       console.error('[TTS] playback loop error:', err);
@@ -804,6 +811,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         setTtsPlaying(false);
         setTtsPaused(false);
         setCurrentSpeakerLabel('');
+        setCurrentMood('neutral');
       }
     } finally {
       prefetchMap.clear();
@@ -820,6 +828,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsPlaying(false);
     setTtsPaused(true);
     setTtsBarVisible(true);
+    setCurrentMood('neutral');
     setTtsStatusHint('');
   };
 
@@ -831,6 +840,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsPaused(false);
     setTtsBarVisible(false);
     setCurrentSpeakerLabel('');
+    setCurrentMood('neutral');
     setTtsStatusHint('');
   };
 
@@ -2262,16 +2272,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <Headphones size={13} />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="font-semibold truncate text-[11px]">
-                {currentSpeakerLabel ||
-                  (ttsResumeRef.current
-                    ? lang === 'zh'
-                      ? `上次听到：第${ttsResumeRef.current.chapterIndex + 1}章`
-                      : `Resume: Ch ${ttsResumeRef.current.chapterIndex + 1}`
-                    : lang === 'zh'
-                    ? '听书朗读已就绪'
-                    : 'Audiobook Ready')}
-                {ttsStatusHint && <span className="ml-1.5 font-normal opacity-60">{ttsStatusHint}</span>}
+              <div className="font-semibold truncate text-[11px] flex items-center gap-1.5">
+                <span className="truncate">
+                  {currentSpeakerLabel ||
+                    (ttsResumeRef.current
+                      ? lang === 'zh'
+                        ? `上次听到：第${ttsResumeRef.current.chapterIndex + 1}章`
+                        : `Resume: Ch ${ttsResumeRef.current.chapterIndex + 1}`
+                      : lang === 'zh'
+                      ? '听书朗读已就绪'
+                      : 'Audiobook Ready')}
+                </span>
+                {ttsPlaying && currentMood !== 'neutral' && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-full text-[9px] font-medium shrink-0"
+                    style={{ backgroundColor: `${theme.accent}18`, color: theme.accent }}
+                  >
+                    {MOOD_LABELS[currentMood]}
+                  </span>
+                )}
+                {ttsStatusHint && <span className="font-normal opacity-60 shrink-0">{ttsStatusHint}</span>}
               </div>
               {ttsResumeRef.current?.segmentText && (
                 <div className="text-[10px] opacity-60 truncate">{ttsResumeRef.current.segmentText}</div>

@@ -1,6 +1,11 @@
 import { AIConfig, BookCharacterVoice, ChapterItem, TtsEngineConfig } from '../types';
 import { mobileAiChat } from './mobileStorage';
 import {
+  analyzeSentenceProsody,
+  MOOD_LABELS,
+  SentenceMood,
+} from './ttsDspShared';
+import {
   BundledNeuralModelId,
   cancelPendingTtsSynthesis,
   playBlobWithSharedAudio,
@@ -10,6 +15,9 @@ import {
   unlockAudioOnUserGesture,
   VoiceDspProfile,
 } from './offlineNeuralTts';
+
+export { analyzeSentenceProsody, MOOD_LABELS };
+export type { SentenceMood };
 
 export interface VoicePreset {
   id: string;
@@ -1151,6 +1159,9 @@ export interface TtsSegment {
   text: string;
   speaker: string;
   voicePresetId: string;
+  contextCue?: string;
+  prevMood?: SentenceMood;
+  mood?: SentenceMood;
 }
 
 const SPEECH_ATTRIB_VERBS_RE =
@@ -1240,8 +1251,45 @@ export function segmentChapterForMultiRole(
     characterVoices.find((c) => c.roleType === 'narrator')?.voicePresetId || defaultVoiceId || 'narrator_warm';
   const namedChars = characterVoices.filter((c) => c.roleType !== 'narrator');
 
+  const LEADING_QUOTE_END_RE = /[：:]\s*$/;
+  let prevMood: SentenceMood = 'neutral';
+  let neutralRun = 0;
+  let pendingLeadInText = '';
+
+  const advanceMood = (text: string, isDialogue: boolean, contextCue?: string) => {
+    const segPrevMood = prevMood;
+    const prosody = analyzeSentenceProsody(text, isDialogue, contextCue, prevMood);
+    if (prosody.mood !== 'neutral') {
+      prevMood = prosody.mood;
+      neutralRun = 0;
+    } else {
+      neutralRun += 1;
+      if (neutralRun >= 2) {
+        prevMood = 'neutral';
+      }
+    }
+    return { mood: prosody.mood, prevMood: segPrevMood };
+  };
+
   if (!multiRoleEnabled || namedChars.length === 0) {
-    return paragraphs.map((p) => ({ text: p, speaker: '旁白', voicePresetId: narratorPreset }));
+    return paragraphs.map((p) => {
+      const hasQuote = /[“"「]/.test(p);
+      const cue = hasQuote && pendingLeadInText ? pendingLeadInText : undefined;
+      const { mood, prevMood: segPrevMood } = advanceMood(p, hasQuote, cue);
+      if (LEADING_QUOTE_END_RE.test(p) || new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(p)) {
+        pendingLeadInText = p.slice(-80);
+      } else {
+        pendingLeadInText = '';
+      }
+      return {
+        text: p,
+        speaker: '旁白',
+        voicePresetId: narratorPreset,
+        contextCue: cue,
+        prevMood: segPrevMood,
+        mood,
+      };
+    });
   }
 
   const segments: TtsSegment[] = [];
@@ -1250,7 +1298,6 @@ export function segmentChapterForMultiRole(
 
   const QUOTE_SPLIT_RE = /(“[^”]+”|"[^"]+"|「[^」]+」|^“[^”]+$|^「[^」]+$)/g;
   const IS_QUOTE_RE = /^[“"「]/;
-  const LEADING_QUOTE_END_RE = /[：:]\s*$/;
 
   for (const para of paragraphs) {
     const parts = para.split(QUOTE_SPLIT_RE).filter((s) => s.trim());
@@ -1259,19 +1306,23 @@ export function segmentChapterForMultiRole(
     if (!hasQuote) {
       // Pure narration paragraph — search only narration, update lastSpeaker and lock pendingQuoteSpeaker if ending with ':' or speech verb
       const matched = findSpeakerInNarration(para, namedChars, true);
+      const endsWithLeadIn =
+        LEADING_QUOTE_END_RE.test(para) ||
+        new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(para);
       if (matched) {
         lastSpeaker = matched;
-        const endsWithLeadIn =
-          LEADING_QUOTE_END_RE.test(para) ||
-          new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(para);
         if (endsWithLeadIn) {
           pendingQuoteSpeaker = matched;
         }
       }
+      pendingLeadInText = endsWithLeadIn ? para.slice(-80) : '';
+      const { mood, prevMood: segPrevMood } = advanceMood(para, false);
       segments.push({
         text: para,
         speaker: '旁白',
         voicePresetId: narratorPreset,
+        prevMood: segPrevMood,
+        mood,
       });
       continue;
     }
@@ -1282,16 +1333,23 @@ export function segmentChapterForMultiRole(
       const isQuote = IS_QUOTE_RE.test(part);
       if (!isQuote) {
         const matched = findSpeakerInNarration(part, namedChars, true);
+        const endsWithLeadIn =
+          LEADING_QUOTE_END_RE.test(part) ||
+          new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(part);
         if (matched) {
           lastSpeaker = matched;
-          if (LEADING_QUOTE_END_RE.test(part) || new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(part)) {
+          if (endsWithLeadIn) {
             pendingQuoteSpeaker = matched;
           }
         }
+        pendingLeadInText = endsWithLeadIn ? part.slice(-80) : '';
+        const { mood, prevMood: segPrevMood } = advanceMood(part, false);
         segments.push({
           text: part,
           speaker: '旁白',
           voicePresetId: narratorPreset,
+          prevMood: segPrevMood,
+          mood,
         });
       } else {
         // Determine speaker for this quote:
@@ -1302,11 +1360,9 @@ export function segmentChapterForMultiRole(
           sp = findSpeakerInNarration(prevPart, namedChars, true);
         }
         // 2) Or post-quote attribution right after this quote ("..." 谭文彬笑道)
-        if (!sp) {
-          const nextPart = i + 1 < parts.length && !IS_QUOTE_RE.test(parts[i + 1]) ? parts[i + 1] : '';
-          if (nextPart) {
-            sp = findSpeakerInNarration(nextPart, namedChars, false);
-          }
+        const nextPart = i + 1 < parts.length && !IS_QUOTE_RE.test(parts[i + 1]) ? parts[i + 1] : '';
+        if (!sp && nextPart) {
+          sp = findSpeakerInNarration(nextPart, namedChars, false);
         }
         // 3) Or pending cross-paragraph lead-in ("谭文彬一边跑还一边喊：" -> next para quote)
         if (!sp && pendingQuoteSpeaker) {
@@ -1317,19 +1373,32 @@ export function segmentChapterForMultiRole(
           sp = lastSpeaker;
         }
 
+        const rawCue = [prevPart || pendingLeadInText, nextPart].filter(Boolean).join(' ').trim();
+        const contextCue = rawCue ? rawCue.slice(-80) : undefined;
+        pendingLeadInText = '';
+
+        const cleanQuote = part.replace(/^[“"「]|[”"」]$/g, '');
+        const { mood, prevMood: segPrevMood } = advanceMood(cleanQuote, true, contextCue);
+
         if (sp) {
           lastSpeaker = sp;
           pendingQuoteSpeaker = null;
           segments.push({
-            text: part.replace(/^[“"「]|[”"」]$/g, ''),
+            text: cleanQuote,
             speaker: sp.name,
             voicePresetId: sp.voicePresetId,
+            contextCue,
+            prevMood: segPrevMood,
+            mood,
           });
         } else {
           segments.push({
-            text: part.replace(/^[“"「]|[”"」]$/g, ''),
+            text: cleanQuote,
             speaker: '旁白',
             voicePresetId: narratorPreset,
+            contextCue,
+            prevMood: segPrevMood,
+            mood,
           });
         }
       }
@@ -1376,7 +1445,9 @@ export async function prepareTtsSegmentAudio(
   ttsConfig: TtsEngineConfig,
   rateMultiplier: number,
   isDialogue?: boolean,
-  priority?: 'high' | 'low'
+  priority?: 'high' | 'low',
+  contextCue?: string,
+  prevMood?: SentenceMood
 ): Promise<Blob | null> {
   const cleanText = text.trim();
   if (!cleanText) return null;
@@ -1400,6 +1471,8 @@ export async function prepareTtsSegmentAudio(
       expressiveness: preset.expressiveness,
       dspProfile: preset.dspProfile,
       isDialogue,
+      contextCue,
+      prevMood,
       priority,
     });
   }

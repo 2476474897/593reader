@@ -104,7 +104,10 @@ const TONE_TO_BOPO: Record<number, string> = {
 };
 
 /** Context-aware Pinyin-to-Bopomofo tokenizer for vits-zh-hf-fanchen-C (add_blank = 1) */
-export function phonemizeFanchenBopomofo(text: string): number[] {
+export function phonemizeFanchenBopomofo(
+  text: string,
+  punctuationHint?: '！' | '？' | '…'
+): number[] {
   const normalized = text
     .trim()
     .replace(/[0-9]/g, (d) => DIGIT_ZH[d] || d)
@@ -174,7 +177,14 @@ export function phonemizeFanchenBopomofo(text: string): number[] {
 
   if (raw.length === 0) return [];
   const last = raw[raw.length - 1];
-  if (last !== 2 && last !== 3 && last !== 4) {
+  const hintMap: Record<'！' | '？' | '…', number> = { '！': 3, '？': 4, '…': 6 };
+  const isPunct = last >= 1 && last <= 6;
+  // Preserve natural comma/dash/ellipsis prosody; only inject expressive terminal punctuation over flat period/missing ending
+  if (punctuationHint && (last === 2 || !isPunct)) {
+    const hintId = hintMap[punctuationHint];
+    if (last === 2) raw[raw.length - 1] = hintId;
+    else raw.push(hintId);
+  } else if (!isPunct) {
     raw.push(2);
   }
 
@@ -344,6 +354,39 @@ export function applyVoiceDspProfile(pcm: Float32Array, sr: number, profile: Voi
   return pcm;
 }
 
+/** Normalize raw VITS waveform to consistent baseline peak before applying mood loudness */
+export function normalizeBaselinePcm(pcm: Float32Array, targetPeak = 0.55): Float32Array {
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const a = Math.abs(pcm[i]);
+    if (a > peak) peak = a;
+  }
+  if (peak < 0.008) return pcm;
+  const gain = Math.min(2.6, targetPeak / peak);
+  if (Math.abs(gain - 1.0) < 0.03) return pcm;
+  const out = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) {
+    out[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+  }
+  return out;
+}
+
+/** Transparent soft peak limiter — prevents clipping without boosting quiet whispers */
+export function limitPcmSoft(pcm: Float32Array, ceiling = 0.94): Float32Array {
+  const knee = 0.84;
+  const range = Math.max(0.02, ceiling - knee);
+  for (let i = 0; i < pcm.length; i++) {
+    const x = pcm[i];
+    const ax = Math.abs(x);
+    if (ax > knee) {
+      const sign = x < 0 ? -1 : 1;
+      const excess = (ax - knee) / range;
+      pcm[i] = sign * (knee + range * Math.tanh(excess));
+    }
+  }
+  return pcm;
+}
+
 export function normalizePcm(pcm: Float32Array): Float32Array {
   let peak = 0;
   for (let i = 0; i < pcm.length; i++) {
@@ -392,31 +435,31 @@ export function splitSentences(text: string): string[] {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   const parts = clean.match(/[^。！？；.!?\n]+[。！？；.!?]*/g) || [clean];
-  const chunks: string[] = [];
+  const rawChunks: string[] = [];
   let cur = '';
   const pushWithBreathSplit = (chunk: string) => {
     const trimmed = chunk.trim();
     if (!trimmed) return;
-    if (trimmed.length <= 42) {
-      chunks.push(trimmed);
+    if (trimmed.length <= 54) {
+      rawChunks.push(trimmed);
       return;
     }
-    // Split long sentences at natural comma/semicolon/colon breath points
+    // Split very long sentences at natural comma/semicolon/colon breath points
     const subParts = trimmed.match(/[^，；：,;]+[，；：,;]*/g) || [trimmed];
     let subCur = '';
     for (const sp of subParts) {
-      if ((subCur + sp).length > 42 && subCur) {
-        chunks.push(subCur.trim());
+      if ((subCur + sp).length > 54 && subCur) {
+        rawChunks.push(subCur.trim());
         subCur = sp;
       } else {
         subCur += sp;
       }
     }
-    if (subCur.trim()) chunks.push(subCur.trim());
+    if (subCur.trim()) rawChunks.push(subCur.trim());
   };
 
   for (const s of parts) {
-    if ((cur + s).length > 72 && cur) {
+    if ((cur + s).length > 84 && cur) {
       pushWithBreathSplit(cur);
       cur = s;
     } else {
@@ -424,7 +467,25 @@ export function splitSentences(text: string): string[] {
     }
   }
   if (cur.trim()) pushWithBreathSplit(cur);
-  return chunks;
+
+  // Merge tiny fragment clauses (< 10 chars, unless expressive exclamation/question/ellipsis) for natural phrasing
+  const merged: string[] = [];
+  for (let i = 0; i < rawChunks.length; i++) {
+    const seg = rawChunks[i];
+    const isStrongPunct = /[！？…!?]$/.test(seg);
+    if (seg.length < 10 && !isStrongPunct) {
+      if (i + 1 < rawChunks.length && (seg + rawChunks[i + 1]).length <= 58) {
+        rawChunks[i + 1] = seg + rawChunks[i + 1];
+        continue;
+      }
+      if (merged.length > 0 && !/[！？…!?]$/.test(merged[merged.length - 1]) && (merged[merged.length - 1] + seg).length <= 64) {
+        merged[merged.length - 1] = merged[merged.length - 1] + seg;
+        continue;
+      }
+    }
+    merged.push(seg);
+  }
+  return merged;
 }
 
 /** 12ms smooth breath fade-in + 24ms smooth tail fade-out */
@@ -443,25 +504,35 @@ export function applySmoothBreathFade(pcm: Float32Array, sr: number): Float32Arr
   return pcm;
 }
 
-/** Smooth Catmull-Rom intonation contour over the final 28% of a clause (e.g. rising question, falling sigh) */
-export function applyIntonationContour(pcm: Float32Array, endPitchBend: number): Float32Array {
-  if (Math.abs(endPitchBend - 1.0) < 0.006 || pcm.length < 64) return pcm;
+/** Full-sentence Catmull-Rom prosody contour (mid-clause stress arch + natural tail intonation bend) */
+export function applyIntonationContour(
+  pcm: Float32Array,
+  endPitchBend: number,
+  midPitchArch = 1.0
+): Float32Array {
+  if (
+    Math.abs(endPitchBend - 1.0) < 0.006 &&
+    Math.abs(midPitchArch - 1.0) < 0.006
+  ) {
+    return pcm;
+  }
+  if (pcm.length < 64) return pcm;
+
   const n = pcm.length;
-  const bendStart = Math.floor(n * 0.72);
-  const bendSpan = Math.max(1, n - bendStart);
-  const maxOut = Math.ceil(n / Math.min(1.0, endPitchBend)) + 16;
+  const maxOut = Math.ceil(n / 0.72) + 32;
   const out = new Float32Array(maxOut);
+  const archDelta = midPitchArch - 1.0;
+  const tailDelta = endPitchBend - 1.0;
 
   let outIdx = 0;
-  for (let i = 0; i < bendStart && i < maxOut; i++) {
-    out[outIdx++] = pcm[i];
-  }
-
-  let pos = bendStart;
+  let pos = 0;
   while (pos < n - 1 && outIdx < maxOut) {
-    const u = Math.min(1, Math.max(0, (pos - bendStart) / bendSpan));
-    const curve = 0.5 * (1 - Math.cos(Math.PI * u));
-    const localRatio = 1.0 + (endPitchBend - 1.0) * curve;
+    const u = pos / n;
+    const archPhase = u > 0.08 && u < 0.66 ? (u - 0.08) / 0.58 : 0;
+    const archCurve = archPhase > 0 ? Math.sin(Math.PI * archPhase) : 0;
+    const tailCurve = u > 0.68 ? 0.5 * (1 - Math.cos(Math.PI * ((u - 0.68) / 0.32))) : 0;
+
+    const localRatio = Math.max(0.75, Math.min(1.35, 1.0 + archDelta * archCurve + tailDelta * tailCurve));
 
     const i1 = Math.floor(pos);
     const t = pos - i1;
@@ -510,83 +581,383 @@ export function applyBroadcastCompressor(pcm: Float32Array, gainDb: number): Flo
   return out;
 }
 
-export type SentenceMood = 'angry' | 'excited' | 'question' | 'sad' | 'whisper' | 'warm' | 'neutral';
+export type SentenceMood =
+  | 'angry'
+  | 'urgent'
+  | 'excited'
+  | 'happy'
+  | 'question'
+  | 'sad'
+  | 'tender'
+  | 'whisper'
+  | 'tense'
+  | 'cold'
+  | 'neutral';
+
+export const MOOD_LABELS: Record<SentenceMood, string> = {
+  angry: '愤怒',
+  urgent: '焦急',
+  excited: '激动',
+  happy: '欢快',
+  question: '疑问',
+  sad: '悲伤',
+  tender: '温柔',
+  whisper: '低语',
+  tense: '悬疑',
+  cold: '冷冽',
+  neutral: '自然',
+};
 
 export interface SentenceProsody {
   mood: SentenceMood;
+  intensity: number;
   noiseBoost: number;
   noiseWBoost: number;
   speedScale: number;
   pitchScale: number;
+  midPitchArch: number;
   endPitchBend: number;
   gainDb: number;
   pauseSec: number;
+  punctuationHint?: '！' | '？' | '…';
 }
 
-/** 7-Mood Chinese semantic & punctuation prosody engine for vivid audiobook acting */
-export function analyzeSentenceProsody(sent: string, isDialogue?: boolean): SentenceProsody {
+const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp; weight: number }> = [
+  {
+    mood: 'angry',
+    re: /怒|吼|喝道|低喝|咆哮|拍案|咬牙|切齿|瞪|滚|闭嘴|混蛋|王八蛋|畜生|放肆|找死|该死|住手|去死|欺人太甚|岂有此理|暴跳|发火|恼怒|愤恨|怒火|气急/g,
+    weight: 1.5,
+  },
+  {
+    mood: 'urgent',
+    re: /一边跑|急忙|连忙|赶紧|快跑|快走|小心|危险|救命|别动|来不及|冲|猛冲|狂奔|大喊|高喊|疾呼|急切|慌忙|仓皇|火速|快点|动手|躲开|别碰|边跑边喊|焦急|喘着粗气/g,
+    weight: 1.45,
+  },
+  {
+    mood: 'excited',
+    re: /竟然|居然|太好了|天呐|好家伙|真的吗|不可思议|震惊|惊喜|狂喜|激动|兴奋|震撼|难怪|不得了|卧槽|厉害|绝了|万岁|欢呼|瞳孔一缩|倒吸一口凉气/g,
+    weight: 1.35,
+  },
+  {
+    mood: 'happy',
+    re: /笑道|微笑|哈哈|嘿嘿|呵呵|嘻嘻|开心|高兴|愉悦|爽朗|打趣|调侃|逗|笑吟吟|嘴角上扬|眉眼弯弯|喜滋滋|欣喜|不错|挺好|欢迎|幽默|乐呵呵|噗嗤/g,
+    weight: 1.3,
+  },
+  {
+    mood: 'question',
+    re: /问道|反问|追问|疑惑|纳闷|不解|奇道|疑道|难道|是不是|怎么会|为什么|干嘛|凭什么|究竟|到底|真的假的|莫非|岂不是|何必|谁知/g,
+    weight: 1.25,
+  },
+  {
+    mood: 'sad',
+    re: /红着眼|眼眶|哽咽|抽泣|落泪|眼泪|哭|泪水|泪光|叹道|叹息|哀|悲|伤心|难过|痛苦|惨然|凄然|心酸|委屈|失望|绝望|后悔|对不起|愧疚|抱歉|罢了|算了|无奈|可惜|苦笑|垂眸|低头沉默/g,
+    weight: 1.5,
+  },
+  {
+    mood: 'tender',
+    re: /温柔|轻抚|抚摸|柔声|宠溺|深情|爱|喜欢|放心|别怕|有我在|安慰|哄|温柔地|心疼|眷恋|暖意|微笑着说|温声|体贴|乖/g,
+    weight: 1.35,
+  },
+  {
+    mood: 'whisper',
+    re: /压低声音|低声|轻声|小声|悄悄|耳语|贴着耳|附耳|喃喃|嘀咕|嘟囔|嘘|别出声|噤声|悄声|呢喃|自言自语|气若游丝/g,
+    weight: 1.55,
+  },
+  {
+    mood: 'tense',
+    re: /诡异|阴冷|毛骨悚然|不对劲|心头一紧|后背发凉|阴影|屏住呼吸|僵住|惨白|死寂|颤抖|心跳|别回头|跟上|恐怖|阴森|窒息|杀气|刺骨|悚然|寒意|汗毛倒竖|惊恐|发抖/g,
+    weight: 1.45,
+  },
+  {
+    mood: 'cold',
+    re: /冷笑|冷哼|冷冷|漠然|面无表情|淡淡道|嗤笑|不屑|讥讽|嘲讽|威严|沉声|冰冷|眼神一冷|居高临下|毫无波澜|寒声|漠视|可笑|幼稚|狂妄|你以为/g,
+    weight: 1.45,
+  },
+];
+
+const INTENSIFIER_RE = /(太|好|真|极|猛地|突然|疯狂|拼命|死死|彻底|简直|忍不住|浑身|剧烈|狠狠|骤然|瞬间)/g;
+
+function hashTextUnit(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000;
+}
+
+/** Semantic + Context-Aware 11-Mood Prosody Engine for Expressive Audiobook Acting */
+export function analyzeSentenceProsody(
+  sent: string,
+  isDialogue?: boolean,
+  contextCue?: string,
+  prevMood?: SentenceMood
+): SentenceProsody {
   const s = sent.trim();
+  const cue = (contextCue || '').trim();
   const isCommaClause = /[，,;；：:]$/.test(s);
 
-  let mood: SentenceMood = 'neutral';
-  let noiseBoost = isDialogue ? 0.09 : 0.02;
-  let noiseWBoost = isDialogue ? 0.08 : 0.02;
-  let speedScale = 1.0;
-  let pitchScale = 1.0;
-  let endPitchBend = 0.985;
-  let gainDb = isDialogue ? 0.6 : 0.0;
-  let pauseSec = isCommaClause ? 0.095 : 0.16;
+  const scores: Record<Exclude<SentenceMood, 'neutral'>, number> = {
+    angry: 0,
+    urgent: 0,
+    excited: 0,
+    happy: 0,
+    question: 0,
+    sad: 0,
+    tender: 0,
+    whisper: 0,
+    tense: 0,
+    cold: 0,
+  };
 
-  if (/[！!][？?]|[？?][！!]|!!|怒|吼|喝|滚|闭嘴|混蛋|住手|放肆|找死|该死|别动|快跑|救命/.test(s)) {
-    mood = 'angry';
-    noiseBoost += 0.16;
-    noiseWBoost += 0.12;
-    speedScale = 1.06;
-    pitchScale = 1.03;
-    endPitchBend = 1.02;
-    gainDb += 1.6;
-    pauseSec = isCommaClause ? 0.11 : 0.2;
-  } else if (/[！!]|竟然|居然|太好了|天呐|好家伙|真的吗/.test(s)) {
-    mood = 'excited';
-    noiseBoost += 0.13;
-    noiseWBoost += 0.1;
-    speedScale = 1.04;
-    pitchScale = 1.025;
-    endPitchBend = 1.025;
-    gainDb += 1.1;
-    pauseSec = isCommaClause ? 0.11 : 0.19;
-  } else if (/[？?]|难道|是不是|怎么会|为什么|干嘛|凭什么/.test(s)) {
-    mood = 'question';
-    noiseBoost += 0.11;
-    noiseWBoost += 0.1;
-    endPitchBend = 1.055;
-    pauseSec = isCommaClause ? 0.11 : 0.2;
-  } else if (/……|…|——|唉|叹|可惜|难过|伤心|对不起|后悔|罢了|算了|无奈|眼泪|哭/.test(s)) {
-    mood = 'sad';
-    noiseBoost += 0.06;
-    speedScale = 0.88;
-    pitchScale = 0.978;
-    endPitchBend = 0.96;
-    gainDb -= 0.8;
-    pauseSec = isCommaClause ? 0.13 : 0.26;
-  } else if (/嘘|小声|轻声|低声|悄悄|诡异|阴冷|毛骨悚然|不对劲|别出声/.test(s)) {
-    mood = 'whisper';
-    speedScale = 0.92;
-    pitchScale = 0.985;
-    endPitchBend = 0.975;
-    gainDb -= 1.2;
-    pauseSec = isCommaClause ? 0.12 : 0.22;
-  } else if (/笑道|微笑|哈哈|嘿嘿|呵呵|开心|高兴|喜欢|不错|挺好|欢迎/.test(s)) {
-    mood = 'warm';
-    noiseBoost += 0.1;
-    noiseWBoost += 0.09;
-    speedScale = 1.02;
-    pitchScale = 1.02;
-    endPitchBend = 1.015;
-    pauseSec = isCommaClause ? 0.1 : 0.16;
+  const countMatches = (re: RegExp, target: string) => {
+    if (!target) return 0;
+    const matches = target.match(re);
+    return matches ? matches.length : 0;
+  };
+
+  for (const entry of MOOD_LEXICONS) {
+    const cueHits = countMatches(entry.re, cue);
+    const bodyHits = countMatches(entry.re, s);
+    if (cueHits > 0) {
+      scores[entry.mood] += cueHits * entry.weight * 2.2;
+    }
+    if (bodyHits > 0) {
+      scores[entry.mood] += bodyHits * entry.weight * 1.0;
+    }
   }
 
-  return { mood, noiseBoost, noiseWBoost, speedScale, pitchScale, endPitchBend, gainDb, pauseSec };
+  // Punctuation structure cues
+  if (/[！？]{2,}|[!?]{2,}/.test(s)) {
+    scores.angry += 1.6;
+    scores.excited += 1.3;
+  } else if (/[！!]$/.test(s) || /[！!]/.test(s)) {
+    scores.excited += 1.0;
+    scores.angry += 0.65;
+    scores.urgent += 0.65;
+  }
+
+  if (/[？?]$/.test(s) || /[？?]/.test(s)) {
+    scores.question += 1.5;
+    if (scores.cold > 0) scores.cold += 0.45;
+    if (scores.urgent > 0) scores.urgent += 0.35;
+  }
+
+  if (/……|…|——/.test(s) || /……|…|——/.test(cue)) {
+    scores.sad += 1.1;
+    scores.whisper += 0.6;
+    scores.tense += 0.6;
+  }
+
+  // Intensifier multiplier across active emotions
+  const boostCount = countMatches(INTENSIFIER_RE, `${cue} ${s}`);
+  if (boostCount > 0) {
+    const mul = Math.min(1.45, 1 + boostCount * 0.14);
+    for (const k of Object.keys(scores) as Array<Exclude<SentenceMood, 'neutral'>>) {
+      if (scores[k] > 0) scores[k] *= mul;
+    }
+  }
+
+  // Previous-clause emotional inertia (smooth continuity, avoids jarring jumps)
+  if (prevMood && prevMood !== 'neutral') {
+    scores[prevMood] += 0.4;
+  }
+
+  let bestMood: SentenceMood = 'neutral';
+  let bestScore = 0;
+  for (const k of Object.keys(scores) as Array<Exclude<SentenceMood, 'neutral'>>) {
+    if (scores[k] > bestScore) {
+      bestScore = scores[k];
+      bestMood = k;
+    }
+  }
+
+  if (bestScore < 0.72) {
+    bestMood = 'neutral';
+  }
+
+  const intensity = bestMood === 'neutral' ? 0.35 : Math.min(1.0, Math.max(0.45, 0.45 + (bestScore - 0.72) * 0.24));
+
+  // Subtle deterministic micro-variation so neutral narration avoids robotic cadence
+  const h1 = hashTextUnit(s);
+  const h2 = hashTextUnit(`${s}_v2`);
+  const naturalSpeedJitter = (h1 - 0.5) * 0.05; // +-2.5%
+  const naturalPitchJitter = (h2 - 0.5) * 0.02; // +-1.0%
+  const naturalPauseJitter = (h1 - 0.5) * 0.04;
+
+  let noiseBoost = isDialogue ? 0.09 : 0.03;
+  let noiseWBoost = isDialogue ? 0.08 : 0.03;
+  let speedScale = 1.0 + naturalSpeedJitter;
+  let pitchScale = 1.0 + naturalPitchJitter;
+  let midPitchArch = 1.0 + (isDialogue ? 0.014 : 0.008) * (h2 - 0.3);
+  let endPitchBend = isCommaClause ? 1.01 : 0.985;
+  let gainDb = isDialogue ? 0.4 : 0.0;
+  let pauseSec = (isCommaClause ? 0.095 : 0.165) + naturalPauseJitter;
+  let punctuationHint: '！' | '？' | '…' | undefined;
+
+  switch (bestMood) {
+    case 'angry':
+      noiseBoost += 0.18 * intensity;
+      noiseWBoost += 0.14 * intensity;
+      speedScale = 1.06 + 0.06 * intensity;
+      pitchScale = 1.035 + 0.025 * intensity;
+      midPitchArch = 1.03;
+      endPitchBend = 1.028;
+      gainDb += 2.2 * intensity;
+      pauseSec = isCommaClause ? 0.1 : 0.21;
+      if (isDialogue && intensity >= 0.65) punctuationHint = '！';
+      break;
+    case 'urgent':
+      noiseBoost += 0.16 * intensity;
+      noiseWBoost += 0.14 * intensity;
+      speedScale = 1.08 + 0.06 * intensity;
+      pitchScale = 1.025 + 0.02 * intensity;
+      midPitchArch = 1.028;
+      endPitchBend = 1.02;
+      gainDb += 1.7 * intensity;
+      pauseSec = isCommaClause ? 0.08 : 0.14;
+      if (isDialogue && intensity >= 0.68) punctuationHint = '！';
+      break;
+    case 'excited':
+      noiseBoost += 0.15 * intensity;
+      noiseWBoost += 0.13 * intensity;
+      speedScale = 1.04 + 0.04 * intensity;
+      pitchScale = 1.03 + 0.02 * intensity;
+      midPitchArch = 1.032;
+      endPitchBend = 1.035;
+      gainDb += 1.4 * intensity;
+      pauseSec = isCommaClause ? 0.095 : 0.18;
+      if (isDialogue && intensity >= 0.65) punctuationHint = '！';
+      break;
+    case 'happy':
+      noiseBoost += 0.12 * intensity;
+      noiseWBoost += 0.11 * intensity;
+      speedScale = 1.02 + 0.02 * intensity;
+      pitchScale = 1.022 + 0.015 * intensity;
+      midPitchArch = 1.025;
+      endPitchBend = 1.022;
+      gainDb += 0.7 * intensity;
+      pauseSec = isCommaClause ? 0.09 : 0.16;
+      break;
+    case 'question':
+      noiseBoost += 0.12 * intensity;
+      noiseWBoost += 0.11 * intensity;
+      speedScale = 0.99;
+      pitchScale = 1.012;
+      midPitchArch = 1.015;
+      endPitchBend = 1.06 + 0.02 * intensity;
+      pauseSec = isCommaClause ? 0.1 : 0.21;
+      if (isDialogue && intensity >= 0.68) punctuationHint = '？';
+      break;
+    case 'sad':
+      noiseBoost += 0.07 * intensity;
+      noiseWBoost += 0.06 * intensity;
+      speedScale = 0.88 - 0.06 * intensity;
+      pitchScale = 0.975 - 0.012 * intensity;
+      midPitchArch = 0.988;
+      endPitchBend = 0.948;
+      gainDb -= 2.2 * intensity;
+      pauseSec = isCommaClause ? 0.145 : 0.29;
+      if (isDialogue && intensity >= 0.72) punctuationHint = '…';
+      break;
+    case 'tender':
+      noiseBoost += 0.08 * intensity;
+      noiseWBoost += 0.07 * intensity;
+      speedScale = 0.91 - 0.03 * intensity;
+      pitchScale = 1.012;
+      midPitchArch = 1.014;
+      endPitchBend = 0.982;
+      gainDb -= 0.9 * intensity;
+      pauseSec = isCommaClause ? 0.12 : 0.22;
+      break;
+    case 'whisper':
+      noiseBoost += 0.05;
+      noiseWBoost += 0.06;
+      speedScale = 0.9 - 0.04 * intensity;
+      pitchScale = 0.982;
+      midPitchArch = 0.994;
+      endPitchBend = 0.968;
+      gainDb -= 3.8 * intensity;
+      pauseSec = isCommaClause ? 0.13 : 0.24;
+      if (isDialogue && intensity >= 0.72) punctuationHint = '…';
+      break;
+    case 'tense':
+      noiseBoost += 0.11 * intensity;
+      noiseWBoost += 0.09 * intensity;
+      speedScale = 0.93 - 0.03 * intensity;
+      pitchScale = 0.978;
+      midPitchArch = 0.99;
+      endPitchBend = 0.962;
+      gainDb -= 1.4 * intensity;
+      pauseSec = isCommaClause ? 0.14 : 0.26;
+      if (isDialogue && intensity >= 0.75) punctuationHint = '…';
+      break;
+    case 'cold':
+      noiseBoost += 0.04;
+      noiseWBoost += 0.05;
+      speedScale = 0.95;
+      pitchScale = 0.965 - 0.01 * intensity;
+      midPitchArch = 0.992;
+      endPitchBend = 0.964;
+      gainDb += 0.3;
+      pauseSec = isCommaClause ? 0.11 : 0.22;
+      break;
+    default:
+      break;
+  }
+
+  return {
+    mood: bestMood,
+    intensity,
+    noiseBoost,
+    noiseWBoost,
+    speedScale,
+    pitchScale,
+    midPitchArch,
+    endPitchBend,
+    gainDb,
+    pauseSec: Math.max(0.06, pauseSec),
+    punctuationHint,
+  };
+}
+
+/** Semantic mood vocal EQ shaping (intimacy for whisper/sad, bite for angry/urgent, sparkle for happy) */
+export function applyMoodTimbreEq(
+  pcm: Float32Array,
+  sr: number,
+  mood: SentenceMood,
+  intensity: number
+): Float32Array {
+  if (mood === 'neutral' || mood === 'question') return pcm;
+  const k = Math.max(0.35, Math.min(1.0, intensity));
+
+  if (mood === 'whisper' || mood === 'tense') {
+    let y = applyBiquad(pcm, sr, 'peaking', 220, 1.0, 1.8 * k);
+    y = applyBiquad(y, sr, 'highshelf', 4200, 0.75, -3.0 * k);
+    return y;
+  }
+  if (mood === 'sad' || mood === 'tender') {
+    let y = applyBiquad(pcm, sr, 'peaking', 240, 1.0, 1.8 * k);
+    y = applyBiquad(y, sr, 'highshelf', 4500, 0.8, -1.8 * k);
+    return y;
+  }
+  if (mood === 'angry' || mood === 'urgent') {
+    let y = applyBiquad(pcm, sr, 'peaking', 280, 1.1, -1.2 * k);
+    y = applyBiquad(y, sr, 'peaking', 2600, 1.1, 2.6 * k);
+    return y;
+  }
+  if (mood === 'excited' || mood === 'happy') {
+    let y = applyBiquad(pcm, sr, 'peaking', 1400, 1.1, 1.2 * k);
+    y = applyBiquad(y, sr, 'highshelf', 3200, 0.8, 2.2 * k);
+    return y;
+  }
+  if (mood === 'cold') {
+    let y = applyBiquad(pcm, sr, 'highpass', 140, 0.75);
+    y = applyBiquad(y, sr, 'peaking', 320, 1.2, -1.8 * k);
+    y = applyBiquad(y, sr, 'peaking', 3500, 1.1, 1.6 * k);
+    return y;
+  }
+  return pcm;
 }
 
 /** Shared expressive post-processing pipeline for both Fanchen-187 and Huayan-22kHz neural models */
@@ -597,9 +968,11 @@ export function postProcessSentencePcm(
   dspProfile: VoiceDspProfile,
   prosody: SentenceProsody
 ): Float32Array {
-  const shifted = resamplePitchCubic(rawPcm, sentPitch);
-  const contoured = applyIntonationContour(shifted, prosody.endPitchBend);
+  const baseline = normalizeBaselinePcm(rawPcm, 0.55);
+  const shifted = resamplePitchCubic(baseline, sentPitch);
+  const contoured = applyIntonationContour(shifted, prosody.endPitchBend, prosody.midPitchArch);
   const shaped = applyVoiceDspProfile(contoured, sampleRate, dspProfile);
-  const compressed = applyBroadcastCompressor(shaped, prosody.gainDb);
+  const moodShaped = applyMoodTimbreEq(shaped, sampleRate, prosody.mood, prosody.intensity);
+  const compressed = applyBroadcastCompressor(moodShaped, prosody.gainDb);
   return applySmoothBreathFade(compressed, sampleRate);
 }
