@@ -279,7 +279,7 @@ export function createDefaultState(): LibraryState {
     readingSessions: [],
     readerSettings: {
       themeId: 'paper',
-      readingMode: 'two-page',
+      readingMode: 'single',
       fontFamily: 'Georgia, "Songti SC", "Noto Serif SC", serif',
       fontSize: 18,
       lineHeight: 1.85,

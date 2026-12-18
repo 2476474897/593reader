@@ -82,7 +82,14 @@ export function App() {
             ...prev,
             ...saved,
             readingSessions: realSessions,
-            readerSettings: { ...prev.readerSettings, ...(saved.readerSettings || {}) },
+            readerSettings: {
+              ...prev.readerSettings,
+              ...(saved.readerSettings || {}),
+              readingMode:
+                saved.readerSettings?.readingMode === 'two-page'
+                  ? 'single'
+                  : saved.readerSettings?.readingMode || prev.readerSettings.readingMode,
+            },
             appSettings: {
               ...prev.appSettings,
               ...(saved.appSettings || {}),
@@ -543,7 +550,14 @@ export function App() {
                 replaceRules: remote.replaceRules || prev.replaceRules,
                 highlightRules: remote.highlightRules || prev.highlightRules,
                 readingSessions: remote.readingSessions || prev.readingSessions,
-                readerSettings: { ...prev.readerSettings, ...(remote.readerSettings || {}) },
+                readerSettings: {
+                  ...prev.readerSettings,
+                  ...(remote.readerSettings || {}),
+                  readingMode:
+                    remote.readerSettings?.readingMode === 'two-page'
+                      ? 'single'
+                      : remote.readerSettings?.readingMode || prev.readerSettings.readingMode,
+                },
                 appSettings: {
                   ...prev.appSettings,
                   ...(remote.appSettings || {}),

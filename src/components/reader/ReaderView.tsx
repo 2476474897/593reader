@@ -103,6 +103,317 @@ interface ReaderViewProps {
 
 type DrawerType = 'none' | 'menu' | 'toc' | 'typography' | 'theme' | 'rules' | 'ai' | 'tts' | 'search' | 'editor';
 
+function safeDecodeUriComponent(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function escapeAttrSelector(val: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(val);
+  }
+  return val.replace(/["\\]/g, '\\$&');
+}
+
+/** Normalize an EPUB/HTML internal path for reliable matching */
+export function normalizeChapterHref(path: string): string {
+  const noHash = path.split('#')[0].split('?')[0].trim();
+  const decoded = safeDecodeUriComponent(noHash);
+  return decoded
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+/g, '/')
+    .toLowerCase();
+}
+
+/** Resolve a relative internal href against the current chapter's zip path */
+export function resolveRelativeChapterHref(baseHref: string | undefined, rawPath: string): string {
+  const cleaned = safeDecodeUriComponent(rawPath.split('#')[0].split('?')[0].trim()).replace(/\\/g, '/');
+  if (!cleaned) return baseHref ? normalizeChapterHref(baseHref) : '';
+  if (cleaned.startsWith('/')) return normalizeChapterHref(cleaned);
+  const baseNorm = baseHref ? normalizeChapterHref(baseHref) : '';
+  const baseDir = baseNorm.includes('/') ? baseNorm.slice(0, baseNorm.lastIndexOf('/')) : '';
+  const parts = (baseDir ? `${baseDir}/${cleaned}` : cleaned).split('/');
+  const out: string[] = [];
+  for (const p of parts) {
+    if (!p || p === '.') continue;
+    if (p === '..') out.pop();
+    else out.push(p);
+  }
+  return out.join('/').toLowerCase();
+}
+
+/** Find the target chapter index for an in-book TOC / cross-reference link */
+export function findChapterIndexByHref(
+  chapters: ChapterItem[],
+  sourceHref: string | undefined,
+  rawPath: string,
+  rawHash: string,
+  linkText: string
+): number {
+  const resolved = rawPath ? resolveRelativeChapterHref(sourceHref, rawPath) : '';
+  const direct = rawPath ? normalizeChapterHref(rawPath) : '';
+
+  if (resolved || direct) {
+    const exactIdx = chapters.findIndex((ch) => {
+      if (!ch.href) return false;
+      const chHref = normalizeChapterHref(ch.href);
+      return (resolved && chHref === resolved) || (direct && chHref === direct);
+    });
+    if (exactIdx !== -1) return exactIdx;
+
+    const baseName = (resolved || direct).split('/').pop() || '';
+    if (baseName) {
+      const suffixIdx = chapters.findIndex((ch) => {
+        if (!ch.href) return false;
+        const chHref = normalizeChapterHref(ch.href);
+        return chHref === baseName || chHref.endsWith(`/${baseName}`);
+      });
+      if (suffixIdx !== -1) return suffixIdx;
+    }
+  }
+
+  if (rawHash) {
+    const hashCandidates = Array.from(new Set([rawHash, safeDecodeUriComponent(rawHash)].filter(Boolean)));
+    const anchorIdx = chapters.findIndex((ch) =>
+      hashCandidates.some(
+        (h) =>
+          ch.contentHtml.includes(`id="${h}"`) ||
+          ch.contentHtml.includes(`id='${h}'`) ||
+          ch.contentHtml.includes(`name="${h}"`) ||
+          ch.contentHtml.includes(`name='${h}'`)
+      )
+    );
+    if (anchorIdx !== -1) return anchorIdx;
+  }
+
+  const cleanText = linkText.replace(/\s+/g, ' ').trim();
+  if (cleanText.length >= 1) {
+    const exactTitleIdx = chapters.findIndex((ch) => ch.title.replace(/\s+/g, ' ').trim() === cleanText);
+    if (exactTitleIdx !== -1) return exactTitleIdx;
+
+    if (cleanText.length >= 2) {
+      const fuzzyTitleIdx = chapters.findIndex((ch) => {
+        const title = ch.title.replace(/\s+/g, ' ').trim();
+        return title.includes(cleanText) || (title.length >= 2 && cleanText.includes(title));
+      });
+      if (fuzzyTitleIdx !== -1) return fuzzyTitleIdx;
+    }
+  }
+
+  return -1;
+}
+
+/** Strip whitespace, quotes and punctuation for resilient TTS text/highlight matching */
+export function normalizeTtsMatchText(s: string): string {
+  return s.replace(/[\s\u3000“”"「」『』‘’'，。！？；：、,.!?;:~—…·\-（）()【】\[\]《》〈〉]/g, '');
+}
+
+/** Locate the exact TTS segment index using DOM-anchored chapter text, paragraph context, and chapter ratio */
+export function findBestStartSegmentIndex(
+  segs: TtsSegment[],
+  params: {
+    selectedText: string;
+    paragraphText?: string;
+    chapterRatio?: number;
+    convertText?: (t: string) => string;
+  }
+): number {
+  if (segs.length === 0) return -1;
+
+  const ranges: Array<{ segIdx: number; start: number; end: number }> = [];
+  let fullSegNorm = '';
+  for (let i = 0; i < segs.length; i++) {
+    const raw = params.convertText ? params.convertText(segs[i].text) : segs[i].text;
+    const n = normalizeTtsMatchText(raw);
+    const start = fullSegNorm.length;
+    fullSegNorm += n;
+    const end = fullSegNorm.length;
+    if (end > start) {
+      ranges.push({ segIdx: i, start, end });
+    }
+  }
+  if (fullSegNorm.length === 0 || ranges.length === 0) return -1;
+
+  const hasRatio = typeof params.chapterRatio === 'number' && !Number.isNaN(params.chapterRatio);
+  const clampedRatio = hasRatio ? Math.max(0, Math.min(1, params.chapterRatio!)) : 0;
+  const expectedPos = Math.round(clampedRatio * fullSegNorm.length);
+
+  const findClosestMatchPos = (probe: string, adjustOffset = 0): number | null => {
+    if (!probe) return null;
+    const hits: number[] = [];
+    let from = 0;
+    while (from < fullSegNorm.length) {
+      const hit = fullSegNorm.indexOf(probe, from);
+      if (hit === -1) break;
+      hits.push(Math.max(0, Math.min(fullSegNorm.length - 1, hit + adjustOffset)));
+      from = hit + 1;
+    }
+    if (hits.length === 0) return null;
+    if (!hasRatio) return hits[0];
+    let best = hits[0];
+    let bestDist = Math.abs(best - expectedPos);
+    for (let i = 1; i < hits.length; i++) {
+      const d = Math.abs(hits[i] - expectedPos);
+      if (d < bestDist) {
+        bestDist = d;
+        best = hits[i];
+      }
+    }
+    return best;
+  };
+
+  const posToSegIdx = (pos: number): number => {
+    const clampedPos = Math.max(0, Math.min(fullSegNorm.length - 1, pos));
+    const found = ranges.find((r) => clampedPos >= r.start && clampedPos < r.end);
+    return found ? found.segIdx : ranges[ranges.length - 1].segIdx;
+  };
+
+  const needle = normalizeTtsMatchText(params.selectedText);
+  const paraNorm = params.paragraphText ? normalizeTtsMatchText(params.paragraphText) : '';
+
+  let bestPos: number | null = null;
+
+  // Prefer paragraph-anchored resolution when we have the exact starting paragraph text
+  if (paraNorm.length >= 8 && needle.length >= 1) {
+    const paraStartPos =
+      findClosestMatchPos(paraNorm.slice(0, 24)) ??
+      findClosestMatchPos(paraNorm.slice(0, 12));
+    if (paraStartPos !== null) {
+      const searchWindowEnd = Math.min(fullSegNorm.length, paraStartPos + paraNorm.length + 16);
+      const windowSlice = fullSegNorm.slice(paraStartPos, searchWindowEnd);
+      const needleProbe = needle.slice(0, Math.min(20, needle.length));
+      const relHit = windowSlice.indexOf(needleProbe);
+      if (relHit >= 0) {
+        bestPos = paraStartPos + relHit;
+      }
+    }
+  }
+
+  if (bestPos === null && needle.length >= 2) {
+    bestPos = findClosestMatchPos(needle.slice(0, 36));
+  }
+  if (bestPos === null && needle.length > 16) {
+    bestPos = findClosestMatchPos(needle.slice(0, 16));
+  }
+  if (bestPos === null && needle.length > 8) {
+    bestPos = findClosestMatchPos(needle.slice(0, 8));
+  }
+  if (bestPos === null && needle.length >= 16) {
+    bestPos = findClosestMatchPos(needle.slice(-16), -(needle.length - 16));
+  }
+  if (bestPos === null && paraNorm.length >= 2) {
+    bestPos =
+      findClosestMatchPos(paraNorm.slice(0, 24)) ??
+      findClosestMatchPos(paraNorm.slice(0, 12));
+  }
+
+  if (bestPos !== null) {
+    return posToSegIdx(bestPos);
+  }
+  if (hasRatio) {
+    return posToSegIdx(expectedPos);
+  }
+  return -1;
+}
+
+/** Compute cumulative normalized character offset ratios [0..1) for every segment in a chapter */
+export function computeSegmentCharRatios(segs: TtsSegment[]): number[] {
+  if (segs.length === 0) return [];
+  const cumStarts: number[] = new Array(segs.length);
+  let total = 0;
+  for (let i = 0; i < segs.length; i++) {
+    cumStarts[i] = total;
+    total += normalizeTtsMatchText(segs[i].text).length;
+  }
+  if (total <= 0) {
+    return segs.map((_, i) => i / Math.max(1, segs.length));
+  }
+  return cumStarts.map((c) => c / total);
+}
+
+/** Locate the active reading paragraph block using strict tiered matching & monotonic progression */
+export function findBestHighlightBlockIndex(
+  blockNormTexts: string[],
+  params: {
+    segNorm: string;
+    lastBlockIdx: number;
+    charRatio?: number;
+    segmentIndex: number;
+    totalSegments: number;
+  }
+): number {
+  const { segNorm, lastBlockIdx, charRatio, segmentIndex, totalSegments } = params;
+  if (!segNorm || blockNormTexts.length === 0) return -1;
+
+  const probe = segNorm.slice(0, 14);
+  const tier1: number[] = [];
+  const tier2: number[] = [];
+  const tier3: number[] = [];
+
+  for (let idx = 0; idx < blockNormTexts.length; idx++) {
+    const bText = blockNormTexts[idx];
+    if (!bText) continue;
+    if (bText === segNorm || (segNorm.length >= 2 && bText.includes(segNorm))) {
+      tier1.push(idx);
+    } else if (probe.length >= 6 && bText.includes(probe)) {
+      tier2.push(idx);
+    } else {
+      const minOverlap = Math.max(6, Math.floor(segNorm.length * 0.6));
+      if (bText.length >= minOverlap && segNorm.includes(bText)) {
+        tier3.push(idx);
+      }
+    }
+  }
+
+  const matches = tier1.length > 0 ? tier1 : tier2.length > 0 ? tier2 : tier3;
+  if (matches.length === 0) return -1;
+
+  if (lastBlockIdx >= 0) {
+    const forward = matches.filter((idx) => idx >= lastBlockIdx);
+    if (forward.length > 0) return forward[0];
+    let closest = matches[0];
+    let minDist = Math.abs(closest - lastBlockIdx);
+    for (let i = 1; i < matches.length; i++) {
+      const d = Math.abs(matches[i] - lastBlockIdx);
+      if (d < minDist) {
+        minDist = d;
+        closest = matches[i];
+      }
+    }
+    return closest;
+  }
+
+  const targetRatio =
+    typeof charRatio === 'number' && !Number.isNaN(charRatio)
+      ? Math.max(0, Math.min(1, charRatio))
+      : segmentIndex / Math.max(1, totalSegments);
+
+  let totalChars = 0;
+  const blockCum = new Array<number>(blockNormTexts.length);
+  for (let i = 0; i < blockNormTexts.length; i++) {
+    blockCum[i] = totalChars;
+    totalChars += blockNormTexts[i].length;
+  }
+  const safeTotal = Math.max(1, totalChars);
+
+  let best = matches[0];
+  let bestDist = Math.abs(blockCum[best] / safeTotal - targetRatio);
+  for (let i = 1; i < matches.length; i++) {
+    const idx = matches[i];
+    const dist = Math.abs(blockCum[idx] / safeTotal - targetRatio);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = idx;
+    }
+  }
+  return best;
+}
+
 export const ReaderView: React.FC<ReaderViewProps> = ({
   book,
   readerSettings,
@@ -137,9 +448,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [activeFootnote, setActiveFootnote] = useState<{ text: string; x: number; y: number } | null>(null);
 
   // Text selection toolbar state
-  const [selectionInfo, setSelectionInfo] = useState<{ text: string; x: number; y: number; isTouch?: boolean } | null>(
-    null
-  );
+  const [selectionInfo, setSelectionInfo] = useState<{
+    text: string;
+    x: number;
+    y: number;
+    isTouch?: boolean;
+    chapterIndex?: number;
+    paragraphText?: string;
+    chapterRatio?: number;
+  } | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [showNoteInput, setShowNoteInput] = useState(false);
   const isMouseSelectingRef = useRef(false);
@@ -164,6 +481,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     text: string;
     segmentIndex: number;
     totalSegments: number;
+    charRatio?: number;
   } | null>(null);
   const lastHighlightedIdxRef = useRef(-1);
   const lastHighlightedChapterRef = useRef(-1);
@@ -206,6 +524,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return [Math.max(0, cur - 1), cur + 1];
   });
   const pendingScrollTargetRef = useRef<number | null>(book.currentChapterIndex || 0);
+  const pendingAnchorIdRef = useRef<string | null>(null);
   const prependAdjustRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
 
   // AI Drawer state
@@ -393,9 +712,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     if (pendingScrollTargetRef.current !== null) {
       const targetIdx = pendingScrollTargetRef.current;
+      const targetAnchor = pendingAnchorIdRef.current;
       pendingScrollTargetRef.current = null;
+      pendingAnchorIdRef.current = null;
       window.requestAnimationFrame(() => {
         const sec = el.querySelector(`[data-chapter-idx="${targetIdx}"]`) as HTMLElement | null;
+        if (sec && targetAnchor) {
+          const esc = escapeAttrSelector(targetAnchor);
+          const anchorEl = sec.querySelector(`[id="${esc}"], [name="${esc}"]`) as HTMLElement | null;
+          if (anchorEl) {
+            anchorEl.scrollIntoView({ block: 'start' });
+            return;
+          }
+        }
         if (sec) {
           el.scrollTop = Math.max(0, sec.offsetTop - 16);
         } else {
@@ -458,7 +787,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const goToChapter = (nextIdx: number) => {
+  const goToChapter = (nextIdx: number, anchorId?: string | null) => {
     const clamped = Math.max(0, Math.min(chapters.length - 1, nextIdx));
     setChapterIdx(clamped);
     setTocSelectedIdx(clamped);
@@ -474,6 +803,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       lastReadAt: Date.now(),
     });
     pendingScrollTargetRef.current = clamped;
+    pendingAnchorIdRef.current = anchorId || null;
     setLoadedRange([Math.max(0, clamped - 1), Math.min(chapters.length - 1, clamped + 1)]);
   };
 
@@ -496,7 +826,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [chapterIdx, chapters.length, drawer, activeFootnote, selectionInfo]);
 
-  // Handle clicks inside prose (for Pop-up Footnotes!)
+  // Handle clicks inside prose (Pop-up Footnotes + In-book EPUB/HTML TOC & Anchor Links)
   const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     const fnEl = target.closest('.reeden-fn') as HTMLElement | null;
@@ -512,6 +842,78 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       });
       return;
     }
+
+    const anchorEl = target.closest('a[href]') as HTMLAnchorElement | null;
+    if (anchorEl) {
+      const rawHref = (anchorEl.getAttribute('href') || '').trim();
+      e.preventDefault();
+      e.stopPropagation();
+      if (!rawHref || /^javascript:/i.test(rawHref)) return;
+      if (/^(https?:|mailto:|tel:)/i.test(rawHref)) {
+        window.open(rawHref, '_blank', 'noopener,noreferrer');
+        return;
+      }
+
+      const secEl = anchorEl.closest('[data-chapter-idx]') as HTMLElement | null;
+      const sourceChapIdxAttr = secEl?.getAttribute('data-chapter-idx');
+      const sourceChapIdx =
+        sourceChapIdxAttr !== null && sourceChapIdxAttr !== undefined && !Number.isNaN(Number(sourceChapIdxAttr))
+          ? Number(sourceChapIdxAttr)
+          : chapterIdx;
+      const sourceChapter = chapters[sourceChapIdx] || currentChapter;
+
+      const hashPos = rawHref.indexOf('#');
+      const rawPathPart = hashPos >= 0 ? rawHref.slice(0, hashPos).trim() : rawHref;
+      const rawHash = hashPos >= 0 ? safeDecodeUriComponent(rawHref.slice(hashPos + 1).trim()) : '';
+
+      if (!rawPathPart && rawHash) {
+        const fnText = sourceChapter?.footnotes?.[rawHash];
+        if (fnText) {
+          const rect = anchorEl.getBoundingClientRect();
+          setActiveFootnote({
+            text: fnText,
+            x: Math.min(window.innerWidth - 320, Math.max(24, rect.left - 40)),
+            y: Math.min(window.innerHeight - 140, rect.bottom + 10),
+          });
+          return;
+        }
+        const searchRoot = secEl || contentRef.current;
+        if (searchRoot) {
+          const esc = escapeAttrSelector(rawHash);
+          const inDocTarget = searchRoot.querySelector(`[id="${esc}"], [name="${esc}"]`) as HTMLElement | null;
+          if (inDocTarget) {
+            setActiveFootnote(null);
+            setSelectionInfo(null);
+            inDocTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+          }
+        }
+        const targetIdx = findChapterIndexByHref(
+          chapters,
+          sourceChapter?.href,
+          '',
+          rawHash,
+          anchorEl.textContent || ''
+        );
+        if (targetIdx >= 0) {
+          goToChapter(targetIdx, rawHash);
+        }
+        return;
+      }
+
+      const targetIdx = findChapterIndexByHref(
+        chapters,
+        sourceChapter?.href,
+        rawPathPart,
+        rawHash,
+        anchorEl.textContent || ''
+      );
+      if (targetIdx >= 0) {
+        goToChapter(targetIdx, rawHash || null);
+      }
+      return;
+    }
+
     setActiveFootnote(null);
   };
 
@@ -557,11 +959,50 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         ? firstRect.top - toolbarHeight - 12
         : Math.min(window.innerHeight - 190, lastRect.bottom + 12);
 
+    // Capture exact DOM chapter, paragraph context, and chapter character ratio so "从此听" lands precisely
+    const startNode = range.startContainer;
+    const startEl =
+      startNode instanceof Element ? startNode : startNode.parentElement;
+    const secEl = startEl?.closest('section[data-chapter-idx]') as HTMLElement | null;
+    const secRoot =
+      secEl || (startEl?.closest('.reeden-prose') as HTMLElement | null);
+    const secIdxAttr = secEl?.getAttribute('data-chapter-idx');
+    const selChapterIdx =
+      secIdxAttr !== null && secIdxAttr !== undefined && !Number.isNaN(Number(secIdxAttr))
+        ? Number(secIdxAttr)
+        : chapterIdx;
+
+    let chapterRatio: number | undefined;
+    let paragraphText: string | undefined;
+    if (secRoot) {
+      try {
+        const prefixRange = document.createRange();
+        prefixRange.selectNodeContents(secRoot);
+        prefixRange.setEnd(range.startContainer, range.startOffset);
+        const prefixLen = normalizeTtsMatchText(prefixRange.toString()).length;
+        const totalLen = normalizeTtsMatchText(secRoot.textContent || '').length;
+        if (totalLen > 0) {
+          chapterRatio = Math.max(0, Math.min(1, prefixLen / totalLen));
+        }
+      } catch {
+        // ignore range boundary edge case
+      }
+
+      const blockEl = startEl?.closest('p, div, h1, h2, h3, h4, h5, h6, li, blockquote') as HTMLElement | null;
+      if (blockEl && blockEl !== secRoot && secRoot.contains(blockEl)) {
+        const bt = blockEl.textContent?.trim();
+        if (bt) paragraphText = bt;
+      }
+    }
+
     setSelectionInfo({
       text,
       x,
       y: Math.max(56, y),
       isTouch: isTouch || window.innerWidth < 640,
+      chapterIndex: selChapterIdx,
+      paragraphText,
+      chapterRatio,
     });
   };
 
@@ -788,10 +1229,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const container = contentRef.current;
     if (!container) return;
 
-    const prevEls = container.querySelectorAll('.reeden-tts-active');
-    prevEls.forEach((el) => el.classList.remove('reeden-tts-active'));
+    const clearPrevious = () => {
+      container.querySelectorAll('.reeden-tts-active').forEach((el) => el.classList.remove('reeden-tts-active'));
+    };
 
     if (!activeTtsHighlight) {
+      clearPrevious();
       lastHighlightedIdxRef.current = -1;
       lastHighlightedChapterRef.current = -1;
       return;
@@ -811,52 +1254,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     if (!targetRoot) return;
 
-    const norm = (s: string) => s.replace(/[\s“”"「」『』‘’']/g, '');
     const rawSeg =
       readerSettings.chineseConversion !== 'none'
         ? convertChinese(activeTtsHighlight.text, readerSettings.chineseConversion)
         : activeTtsHighlight.text;
-    const segNorm = norm(rawSeg);
+    const segNorm = normalizeTtsMatchText(rawSeg);
     if (!segNorm) return;
-    const probe = segNorm.slice(0, 14);
 
     const leafSelector = 'p, div, h1, h2, h3, h4, h5, h6, li, blockquote';
     const blocks = Array.from(targetRoot.querySelectorAll(leafSelector))
       .filter((el) => !el.querySelector(leafSelector))
-      .map((el) => ({ el, text: norm(el.textContent || '') }))
+      .map((el) => ({ el, text: normalizeTtsMatchText(el.textContent || '') }))
       .filter((item) => item.text.length > 0);
 
     if (blocks.length === 0) return;
 
-    const matches: number[] = [];
-    for (let idx = 0; idx < blocks.length; idx++) {
-      const bText = blocks[idx].text;
-      if (
-        bText.includes(segNorm) ||
-        (bText.length >= 2 && segNorm.includes(bText)) ||
-        (probe.length >= 6 && bText.includes(probe))
-      ) {
-        matches.push(idx);
+    const chosenIdx = findBestHighlightBlockIndex(
+      blocks.map((b) => b.text),
+      {
+        segNorm,
+        lastBlockIdx: lastHighlightedIdxRef.current,
+        charRatio: activeTtsHighlight.charRatio,
+        segmentIndex: activeTtsHighlight.segmentIndex,
+        totalSegments: activeTtsHighlight.totalSegments,
       }
-    }
-    if (matches.length === 0) return;
-
-    const expectedIdx = Math.round(
-      (activeTtsHighlight.segmentIndex / Math.max(1, activeTtsHighlight.totalSegments)) *
-        (blocks.length - 1)
     );
-    const forwardMatches = matches.filter((idx) => idx >= lastHighlightedIdxRef.current);
-    const pool = forwardMatches.length > 0 ? forwardMatches : matches;
-    let chosenIdx = pool[0];
-    let bestDist = Math.abs(chosenIdx - expectedIdx);
-    for (const idx of pool) {
-      const dist = Math.abs(idx - expectedIdx);
-      if (dist < bestDist) {
-        bestDist = dist;
-        chosenIdx = idx;
-      }
-    }
+    if (chosenIdx < 0) return;
 
+    clearPrevious();
     lastHighlightedIdxRef.current = chosenIdx;
     const chosenEl = blocks[chosenIdx].el;
     chosenEl.classList.add('reeden-tts-active');
@@ -876,7 +1301,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const runTtsSegments = async (
     segments: TtsSegment[],
-    options?: { chapterIndex?: number; startOffset?: number; persistResume?: boolean; autoContinueNext?: boolean }
+    options?: {
+      chapterIndex?: number;
+      startOffset?: number;
+      segmentCharRatios?: number[];
+      persistResume?: boolean;
+      autoContinueNext?: boolean;
+    }
   ) => {
     const sessionId = ++ttsSessionIdRef.current;
     ttsAbortRef.current = false;
@@ -947,6 +1378,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           text: seg.text,
           segmentIndex: absSegIdx,
           totalSegments: totalChapterSegments,
+          charRatio: options?.segmentCharRatios?.[absSegIdx],
         });
 
         // Pipeline: current segment high-priority + next 8 clauses pre-synthesized in FIFO background Worker
@@ -1002,6 +1434,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               await runTtsSegments(nextSegs, {
                 chapterIndex: nextChapIdx,
                 startOffset: 0,
+                segmentCharRatios: computeSegmentCharRatios(nextSegs),
                 persistResume: true,
                 autoContinueNext: true,
               });
@@ -1086,6 +1519,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     await runTtsSegments(allSegs.slice(safeSegIdx), {
       chapterIndex: clampedChap,
       startOffset: safeSegIdx,
+      segmentCharRatios: computeSegmentCharRatios(allSegs),
       persistResume: true,
       autoContinueNext: true,
     });
@@ -1126,8 +1560,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     });
   };
 
-  // "从此听": segment full chapter for accurate speaker context, update saved ttsResume & read continuously from here!
-  const startTtsFromSelection = async (selectedText: string) => {
+  // "从此听": segment full chapter for accurate speaker context, update saved ttsResume & read continuously from the exact selected spot!
+  const startTtsFromSelection = async (selection: {
+    text: string;
+    chapterIndex?: number;
+    paragraphText?: string;
+    chapterRatio?: number;
+  }) => {
     ttsSessionIdRef.current += 1;
     ttsAbortRef.current = true;
     lastHighlightedIdxRef.current = -1;
@@ -1136,54 +1575,52 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     await new Promise((r) => window.setTimeout(r, 25));
 
     const multiRole = ttsConfig.multiRoleEnabled !== false && charVoices.length > 1;
-    const normalize = (s: string) => s.replace(/[\s“”"「」『』]/g, '');
-    const needle = normalize(selectedText);
-    const probe = needle.slice(0, 10);
-    const toNorm = (t: string) =>
-      normalize(
-        readerSettings.chineseConversion !== 'none'
-          ? convertChinese(t, readerSettings.chineseConversion)
-          : t
-      );
+    const convertForMatch = (t: string) =>
+      readerSettings.chineseConversion !== 'none'
+        ? convertChinese(t, readerSettings.chineseConversion)
+        : t;
 
-    const findStartInSegments = (segs: TtsSegment[]): number => {
-      if (!probe) return -1;
-      let idxFound = segs.findIndex((seg) => {
-        const segNorm = toNorm(seg.text);
-        return segNorm.includes(probe) || (segNorm.length >= 3 && needle.includes(segNorm));
-      });
-      if (idxFound < 0) {
-        idxFound = segs.findIndex((seg, idx) => {
-          const segNorm = toNorm(seg.text);
-          const nextNorm = idx + 1 < segs.length ? toNorm(segs[idx + 1].text) : '';
-          const thirdNorm = idx + 2 < segs.length ? toNorm(segs[idx + 2].text) : '';
-          return (segNorm + nextNorm + thirdNorm).includes(probe);
-        });
-      }
-      return idxFound;
-    };
+    const primaryChapIdx =
+      typeof selection.chapterIndex === 'number' &&
+      selection.chapterIndex >= 0 &&
+      selection.chapterIndex < chapters.length
+        ? selection.chapterIndex
+        : chapterIdx;
 
-    let targetChapIdx = chapterIdx;
-    let targetSegments: TtsSegment[] = currentChapter?.plainText
-      ? segmentChapterForMultiRole(currentChapter.plainText, charVoices, ttsPresetId, multiRole)
+    let targetChapIdx = primaryChapIdx;
+    const primaryText = chapters[primaryChapIdx]?.plainText || '';
+    let targetSegments: TtsSegment[] = primaryText
+      ? segmentChapterForMultiRole(primaryText, charVoices, ttsPresetId, multiRole)
       : [];
-    let startIdx = targetSegments.length > 0 ? findStartInSegments(targetSegments) : -1;
+    let startIdx =
+      targetSegments.length > 0
+        ? findBestStartSegmentIndex(targetSegments, {
+            selectedText: selection.text,
+            paragraphText: selection.paragraphText,
+            chapterRatio: selection.chapterRatio,
+            convertText: convertForMatch,
+          })
+        : -1;
 
-    // Fallback: search adjacent rendered chapters in continuous scroll mode
-    if (startIdx < 0) {
+    // Fallback: search adjacent rendered chapters only if primary chapter wasn't explicitly anchored or failed to match
+    if (startIdx < 0 && typeof selection.chapterIndex !== 'number') {
       const candidateIndices = Array.from(
         new Set([
           ...Array.from({ length: loadedRange[1] - loadedRange[0] + 1 }, (_, k) => loadedRange[0] + k),
           chapterIdx + 1,
           chapterIdx - 1,
         ])
-      ).filter((idx) => idx >= 0 && idx < chapters.length && idx !== chapterIdx);
+      ).filter((idx) => idx >= 0 && idx < chapters.length && idx !== primaryChapIdx);
 
       for (const candIdx of candidateIndices) {
         const candText = chapters[candIdx]?.plainText || '';
         if (!candText) continue;
         const candSegs = segmentChapterForMultiRole(candText, charVoices, ttsPresetId, multiRole);
-        const found = findStartInSegments(candSegs);
+        const found = findBestStartSegmentIndex(candSegs, {
+          selectedText: selection.text,
+          paragraphText: selection.paragraphText,
+          convertText: convertForMatch,
+        });
         if (found >= 0) {
           targetChapIdx = candIdx;
           targetSegments = candSegs;
@@ -1200,6 +1637,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     await runTtsSegments(targetSegments.slice(startIdx), {
       chapterIndex: targetChapIdx,
       startOffset: startIdx,
+      segmentCharRatios: computeSegmentCharRatios(targetSegments),
       persistResume: true,
       autoContinueNext: true,
     });
@@ -1444,9 +1882,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     data-chapter-idx={idx}
                     className={`mx-auto reeden-prose ${
                       readerSettings.titleStyle ? `reeden-title-${readerSettings.titleStyle}` : ''
-                    } ${
-                      readerSettings.readingMode === 'two-page' ? 'max-w-6xl reeden-two-page' : 'max-w-3xl'
-                    }`}
+                    } max-w-3xl`}
                     style={{
                       fontFamily: readerSettings.fontFamily,
                       fontSize: `${readerSettings.fontSize}px`,
@@ -1660,27 +2096,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <div className="space-y-4">
                   <div>
                     <label className="block opacity-70 mb-1.5">{lang === 'zh' ? '排版模式' : 'Layout Mode'}</label>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       {(
                         [
-                          { id: 'two-page', label: t('twoPage', lang) },
                           { id: 'single', label: t('singlePage', lang) },
                           { id: 'scroll', label: t('scrollMode', lang) },
                           { id: 'vertical-rl', label: t('verticalMode', lang) },
                         ] as const
-                      ).map((m) => (
-                        <button
-                          key={m.id}
-                          onClick={() => onUpdateReaderSettings({ readingMode: m.id })}
-                          className="px-2.5 py-1.5 rounded-lg border text-center cursor-pointer"
-                          style={{
-                            borderColor: readerSettings.readingMode === m.id ? theme.accent : theme.border,
-                            backgroundColor: readerSettings.readingMode === m.id ? `${theme.accent}18` : undefined,
-                          }}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
+                      ).map((m) => {
+                        const effectiveMode =
+                          readerSettings.readingMode === 'two-page' ? 'single' : readerSettings.readingMode;
+                        const active = effectiveMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            onClick={() => onUpdateReaderSettings({ readingMode: m.id })}
+                            className="px-2.5 py-1.5 rounded-lg border text-center cursor-pointer"
+                            style={{
+                              borderColor: active ? theme.accent : theme.border,
+                              backgroundColor: active ? `${theme.accent}18` : undefined,
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -2732,10 +3172,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
             <button
               onClick={() => {
-                const text = selectionInfo.text;
+                const payload = {
+                  text: selectionInfo.text,
+                  chapterIndex: selectionInfo.chapterIndex,
+                  paragraphText: selectionInfo.paragraphText,
+                  chapterRatio: selectionInfo.chapterRatio,
+                };
                 setSelectionInfo(null);
                 window.getSelection()?.removeAllRanges();
-                startTtsFromSelection(text);
+                startTtsFromSelection(payload);
               }}
               className="px-2 py-1.5 rounded-lg text-white cursor-pointer inline-flex items-center justify-center gap-1 font-semibold"
               style={{ backgroundColor: theme.accent }}
