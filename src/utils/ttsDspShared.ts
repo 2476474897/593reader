@@ -488,13 +488,60 @@ export function splitSentences(text: string): string[] {
   return merged;
 }
 
-/** 12ms smooth breath fade-in + 24ms smooth tail fade-out */
+/** Trim VITS leading/trailing dead air using 5ms windowed RMS/peak energy detection */
+export function trimPcmSilence(
+  pcm: Float32Array,
+  sr: number,
+  keepLeadMs = 14,
+  keepTailMs = 22
+): Float32Array {
+  const win = Math.max(1, Math.floor(sr * 0.005));
+  if (pcm.length <= win * 2) return pcm;
+
+  let globalPeak = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const a = Math.abs(pcm[i]);
+    if (a > globalPeak) globalPeak = a;
+  }
+  if (globalPeak < 0.008) return pcm;
+
+  const thresh = Math.max(0.012, globalPeak * 0.025);
+  let firstActiveWin = -1;
+  let lastActiveWin = -1;
+  const totalWins = Math.ceil(pcm.length / win);
+
+  for (let w = 0; w < totalWins; w++) {
+    const start = w * win;
+    const end = Math.min(pcm.length, start + win);
+    let winMax = 0;
+    for (let i = start; i < end; i++) {
+      const a = Math.abs(pcm[i]);
+      if (a > winMax) winMax = a;
+    }
+    if (winMax > thresh) {
+      if (firstActiveWin === -1) firstActiveWin = w;
+      lastActiveWin = w;
+    }
+  }
+
+  if (firstActiveWin === -1 || lastActiveWin === -1) return pcm;
+
+  const firstSample = firstActiveWin * win;
+  const lastSample = Math.min(pcm.length, (lastActiveWin + 1) * win);
+  const startIdx = Math.max(0, firstSample - Math.floor((sr * keepLeadMs) / 1000));
+  const endIdx = Math.min(pcm.length, lastSample + Math.floor((sr * keepTailMs) / 1000));
+
+  if (endIdx <= startIdx + win) return pcm;
+  return pcm.slice(startIdx, endIdx);
+}
+
+/** 10ms smooth breath fade-in + 18ms smooth tail fade-out */
 export function applySmoothBreathFade(pcm: Float32Array, sr: number): Float32Array {
-  const fadeIn = Math.min(Math.floor(sr * 0.012), Math.floor(pcm.length * 0.1));
+  const fadeIn = Math.min(Math.floor(sr * 0.01), Math.floor(pcm.length * 0.1));
   for (let i = 0; i < fadeIn; i++) {
     pcm[i] *= i / fadeIn;
   }
-  const fadeOut = Math.min(Math.floor(sr * 0.024), Math.floor(pcm.length * 0.15));
+  const fadeOut = Math.min(Math.floor(sr * 0.018), Math.floor(pcm.length * 0.15));
   if (fadeOut > 1) {
     const start = pcm.length - fadeOut;
     for (let i = 0; i < fadeOut; i++) {
@@ -625,7 +672,7 @@ export interface SentenceProsody {
 const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp; weight: number }> = [
   {
     mood: 'angry',
-    re: /怒|吼|喝道|低喝|咆哮|拍案|咬牙|切齿|瞪|滚|闭嘴|混蛋|王八蛋|畜生|放肆|找死|该死|住手|去死|欺人太甚|岂有此理|暴跳|发火|恼怒|愤恨|怒火|气急/g,
+    re: /怒|吼|喝道|低喝|咆哮|拍案|咬牙|切齿|瞪|滚|闭嘴|混蛋|王八蛋|畜生|放肆|找死|该死|住手|去死|欺人太甚|岂有此理|暴跳|发火|恼怒|愤恨|怒火|气急|天杀的|要命|气死了|见鬼|混账|胡闹|荒唐|伤心个屁/g,
     weight: 1.5,
   },
   {
@@ -635,12 +682,12 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'excited',
-    re: /竟然|居然|太好了|天呐|好家伙|真的吗|不可思议|震惊|惊喜|狂喜|激动|兴奋|震撼|难怪|不得了|卧槽|厉害|绝了|万岁|欢呼|瞳孔一缩|倒吸一口凉气/g,
+    re: /太好了|天呐|好家伙|真的吗|不可思议|震惊|惊喜|狂喜|激动|兴奋|震撼|难怪|不得了|卧槽|厉害|绝了|万岁|欢呼|瞳孔一缩|倒吸一口凉气/g,
     weight: 1.35,
   },
   {
     mood: 'happy',
-    re: /笑道|微笑|哈哈|嘿嘿|呵呵|嘻嘻|开心|高兴|愉悦|爽朗|打趣|调侃|逗|笑吟吟|嘴角上扬|眉眼弯弯|喜滋滋|欣喜|不错|挺好|欢迎|幽默|乐呵呵|噗嗤/g,
+    re: /笑道|微笑|哈哈|嘿嘿|呵呵|嘻嘻|开心|高兴|愉悦|爽朗|打趣|调侃|逗|笑吟吟|嘴角上扬|眉眼弯弯|喜滋滋|欣喜|不错|挺好|欢迎|幽默|乐呵呵|噗嗤|笑了起来|笑了笑|忍俊不禁|眉开眼笑|开怀|乐了|有趣|玩笑|妙手回春|虚怀若谷|挺甜|真好|哟/g,
     weight: 1.3,
   },
   {
@@ -650,7 +697,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'sad',
-    re: /红着眼|眼眶|哽咽|抽泣|落泪|眼泪|哭|泪水|泪光|叹道|叹息|哀|悲|伤心|难过|痛苦|惨然|凄然|心酸|委屈|失望|绝望|后悔|对不起|愧疚|抱歉|罢了|算了|无奈|可惜|苦笑|垂眸|低头沉默/g,
+    re: /红着眼|眼眶|哽咽|抽泣|落泪|眼泪|哭|泪水|泪光|叹道|叹息|哀|悲|伤心(?!个屁)|难过|痛苦|惨然|凄然|心酸|委屈|失望|绝望|后悔|对不起|愧疚|抱歉|罢了|算了|无奈|可惜|苦笑|垂眸|低头沉默|叹了口气|长叹|深深叹|困死了|累死了|没精神|叹气|无可奈何|懒得挣扎|疲惫|黯然|落寞|情感不顺/g,
     weight: 1.5,
   },
   {
@@ -665,7 +712,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'tense',
-    re: /诡异|阴冷|毛骨悚然|不对劲|心头一紧|后背发凉|阴影|屏住呼吸|僵住|惨白|死寂|颤抖|心跳|别回头|跟上|恐怖|阴森|窒息|杀气|刺骨|悚然|寒意|汗毛倒竖|惊恐|发抖/g,
+    re: /诡异|阴冷|毛骨悚然|不对劲|心头一紧|后背发凉|阴影|屏住呼吸|僵住|惨白|死寂|颤抖|心跳|别回头|跟上|恐怖|阴森|窒息|杀气|刺骨|悚然|寒意|汗毛倒竖|惊恐|发抖|惶恐|忐忑|不安|局促|语无伦次|一愣|心虚|紧张/g,
     weight: 1.45,
   },
   {
@@ -674,6 +721,9 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
     weight: 1.45,
   },
 ];
+
+const MIRACLE_SURPRISE_RE = /居然|竟然/g;
+const CALM_CONTEXT_RE = /平静|冷静|淡定|面不改色|波澜不惊|心如止水/;
 
 const INTENSIFIER_RE = /(太|好|真|极|猛地|突然|疯狂|拼命|死死|彻底|简直|忍不住|浑身|剧烈|狠狠|骤然|瞬间)/g;
 
@@ -727,14 +777,26 @@ export function analyzeSentenceProsody(
     }
   }
 
+  // Handle "居然/竟然" conservatively so plain narration doesn't jump to excited
+  const surpriseCueHits = countMatches(MIRACLE_SURPRISE_RE, cue);
+  const surpriseBodyHits = countMatches(MIRACLE_SURPRISE_RE, s);
+  const hasExpressiveEnd = /[！？!?]/.test(s) || Boolean(isDialogue);
+  const surpriseWeight = hasExpressiveEnd ? 1.0 : 0.65;
+  if (surpriseCueHits > 0) {
+    scores.excited += surpriseCueHits * surpriseWeight * 1.4;
+  }
+  if (surpriseBodyHits > 0) {
+    scores.excited += surpriseBodyHits * surpriseWeight;
+  }
+
   // Punctuation structure cues
   if (/[！？]{2,}|[!?]{2,}/.test(s)) {
     scores.angry += 1.6;
     scores.excited += 1.3;
   } else if (/[！!]$/.test(s) || /[！!]/.test(s)) {
-    scores.excited += 1.0;
-    scores.angry += 0.65;
-    scores.urgent += 0.65;
+    scores.excited += 0.55;
+    scores.angry += 0.4;
+    scores.urgent += 0.4;
   }
 
   if (/[？?]$/.test(s) || /[？?]/.test(s)) {
@@ -747,6 +809,13 @@ export function analyzeSentenceProsody(
     scores.sad += 1.1;
     scores.whisper += 0.6;
     scores.tense += 0.6;
+  }
+
+  // Calm-context dampener (e.g. "他居然发现自己还挺平静。")
+  if (CALM_CONTEXT_RE.test(s) && scores.angry < 1.0 && scores.urgent < 1.0) {
+    scores.excited *= 0.25;
+    scores.angry *= 0.25;
+    scores.urgent *= 0.25;
   }
 
   // Intensifier multiplier across active emotions
@@ -974,5 +1043,6 @@ export function postProcessSentencePcm(
   const shaped = applyVoiceDspProfile(contoured, sampleRate, dspProfile);
   const moodShaped = applyMoodTimbreEq(shaped, sampleRate, prosody.mood, prosody.intensity);
   const compressed = applyBroadcastCompressor(moodShaped, prosody.gainDb);
-  return applySmoothBreathFade(compressed, sampleRate);
+  const trimmed = trimPcmSilence(compressed, sampleRate);
+  return applySmoothBreathFade(trimmed, sampleRate);
 }

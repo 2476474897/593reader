@@ -83,6 +83,7 @@ async function processQueue() {
     }
 
     activeJobId = job.id;
+    const pureStart = performance.now();
     try {
       const session = await sessionPromise;
       const sampleRate = 16000;
@@ -129,9 +130,9 @@ async function processQueue() {
         const tailPauseSec =
           sIdx === sentences.length - 1
             ? isCommaEnd
-              ? 0.02
-              : Math.min(0.06, prosody.pauseSec)
-            : prosody.pauseSec;
+              ? 0.05
+              : Math.min(0.095, prosody.pauseSec)
+            : Math.min(0.18, prosody.pauseSec);
         pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       }
 
@@ -154,7 +155,8 @@ async function processQueue() {
         off += c.length;
       }
       const wavBuf = encodePcmToWavBuffer(limitPcmSoft(merged), sampleRate);
-      (self as any).postMessage({ type: 'result', id: job.id, wavBuffer: wavBuf }, [wavBuf]);
+      const pureMs = Math.round(performance.now() - pureStart);
+      (self as any).postMessage({ type: 'result', id: job.id, wavBuffer: wavBuf, pureMs }, [wavBuf]);
     } catch (err: any) {
       (self as any).postMessage({
         type: 'result',

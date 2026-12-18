@@ -8,3 +8,4 @@ android/
 public/piper-wasm/
 .DS_Store
 *.log
+testHtml/tts-test-log/

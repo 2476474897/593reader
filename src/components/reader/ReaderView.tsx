@@ -142,6 +142,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
   const [noteDraft, setNoteDraft] = useState('');
   const [showNoteInput, setShowNoteInput] = useState(false);
+  const isMouseSelectingRef = useRef(false);
 
   // TTS state (Multi-Role Character Audiobook)
   const [ttsPlaying, setTtsPlaying] = useState(false);
@@ -483,13 +484,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (e.key === 'ArrowRight') goToChapter(chapterIdx + 1);
       if (e.key === 'ArrowLeft') goToChapter(chapterIdx - 1);
       if (e.key === 'Escape') {
-        if (drawer !== 'none') setDrawer('none');
+        if (selectionInfo) {
+          setSelectionInfo(null);
+          setShowNoteInput(false);
+          window.getSelection()?.removeAllRanges();
+        } else if (drawer !== 'none') setDrawer('none');
         else if (activeFootnote) setActiveFootnote(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [chapterIdx, chapters.length, drawer, activeFootnote]);
+  }, [chapterIdx, chapters.length, drawer, activeFootnote, selectionInfo]);
 
   // Handle clicks inside prose (for Pop-up Footnotes!)
   const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -512,13 +517,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Handle text selection (desktop drag + mobile iOS/Android long-press)
   const updateSelectionFromDom = (isTouch = false) => {
+    if (!isTouch && isMouseSelectingRef.current) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       if (!showNoteInput) setSelectionInfo(null);
       return;
     }
     const container = contentRef.current;
-    if (container && sel.anchorNode && !container.contains(sel.anchorNode)) {
+    if (
+      container &&
+      ((sel.anchorNode && !container.contains(sel.anchorNode)) ||
+        (sel.focusNode && !container.contains(sel.focusNode)))
+    ) {
       return;
     }
     const text = sel.toString().trim();
@@ -527,28 +537,73 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return;
     }
     const range = sel.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) return;
+    const rects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight
+    );
+    const fallbackRect = range.getBoundingClientRect();
+    const firstRect = rects[0] || fallbackRect;
+    if (!firstRect || (firstRect.width === 0 && firstRect.height === 0)) return;
+    const sameColRects = rects.filter((r) => Math.abs(r.left - firstRect.left) < 320);
+    const lastRect = sameColRects[sameColRects.length - 1] || rects[rects.length - 1] || firstRect;
+
+    const toolbarWidth = 360;
+    const toolbarHeight = 128;
+    const x = Math.min(
+      window.innerWidth - toolbarWidth - 16,
+      Math.max(16, firstRect.left + firstRect.width / 2 - toolbarWidth / 2)
+    );
+    const y =
+      firstRect.top >= 196
+        ? firstRect.top - toolbarHeight - 12
+        : Math.min(window.innerHeight - 190, lastRect.bottom + 12);
+
     setSelectionInfo({
       text,
-      x: Math.min(window.innerWidth - 380, Math.max(16, rect.left + rect.width / 2 - 180)),
-      y: Math.max(64, rect.top - 58),
+      x,
+      y: Math.max(56, y),
       isTouch: isTouch || window.innerWidth < 640,
     });
   };
 
   useEffect(() => {
-    let timer: number | undefined;
+    let selTimer: number | undefined;
+    let upTimer: number | undefined;
+
+    const onMouseDown = (e: MouseEvent) => {
+      const container = contentRef.current;
+      if (container && e.target instanceof Node && container.contains(e.target)) {
+        isMouseSelectingRef.current = true;
+        if (!showNoteInput) setSelectionInfo(null);
+      }
+    };
+
+    const onMouseUp = () => {
+      if (!isMouseSelectingRef.current) return;
+      isMouseSelectingRef.current = false;
+      window.clearTimeout(upTimer);
+      upTimer = window.setTimeout(() => {
+        updateSelectionFromDom(false);
+      }, 10);
+    };
+
     const onSelectionChange = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
+      if (isMouseSelectingRef.current) return;
+      window.clearTimeout(selTimer);
+      selTimer = window.setTimeout(() => {
+        if (isMouseSelectingRef.current) return;
         const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
         updateSelectionFromDom(isTouchDevice);
-      }, 140);
+      }, 180);
     };
+
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
     document.addEventListener('selectionchange', onSelectionChange);
     return () => {
-      window.clearTimeout(timer);
+      window.clearTimeout(selTimer);
+      window.clearTimeout(upTimer);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
   }, [showNoteInput]);
@@ -2623,7 +2678,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {selectionInfo && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 rounded-2xl shadow-2xl border p-2.5 space-y-2"
+          onMouseDown={(e) => {
+            if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+              e.preventDefault();
+            }
+          }}
+          className="fixed z-50 select-none rounded-2xl shadow-2xl border p-2.5 space-y-2"
           style={
             selectionInfo.isTouch || window.innerWidth < 640
               ? {

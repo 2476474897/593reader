@@ -11,14 +11,16 @@ import {
   isNeuralModelReady,
   playBlobWithSharedAudio,
   prewarmNeuralModels,
+  setTtsTelemetryListener,
   stopSharedAudio,
   synthesizeOfflineNeuralWav,
+  TtsTelemetryEvent,
   unlockAudioOnUserGesture,
   VoiceDspProfile,
 } from './offlineNeuralTts';
 
-export { analyzeSentenceProsody, isNeuralModelReady, MOOD_LABELS };
-export type { SentenceMood };
+export { analyzeSentenceProsody, isNeuralModelReady, MOOD_LABELS, setTtsTelemetryListener };
+export type { SentenceMood, TtsTelemetryEvent };
 
 export interface VoicePreset {
   id: string;
@@ -791,7 +793,11 @@ export async function analyzeBookCharacters(
 
   // Pattern 1: Pre-quote explicit speech attribution (non-greedy name capture prevents "赵毅问" + "道："!)
   const speechRe =
-    /(?:^|[，。！？；：、“”"\n\s])([\u4e00-\u9fff·•]{2,6}?)(?:此时|这时|闻言|见状|听罢|马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|淡淡|默默|低声|轻声|沉声|冷声|大声|怒声|柔声|小声|笑着|哭着|点点头|摇摇头)?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|说道：|问道：|笑道：|开口：|解释：|回应：|提醒：|反问：|追问：|嘀咕：|喃喃：|道：|说：|问：|喊：|叫：)/g;
+    /(?:^|[，。！？；：、“”"\n\s])([\u4e00-\u9fff·•]{2,6}?)(?:此时|这时|闻言|见状|听罢|马上|立刻|连忙|急忙|忽然|突然|轻轻|冷冷|微微|淡淡|默默|低声|轻声|沉声|冷声|大声|怒声|柔声|小声|笑着|哭着|点点头|摇摇头)?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|诧异道|愕然道|语重心长道|疑惑道|激动道|无奈道|平静道|严肃道|认真道|幽幽道|迟疑道|脱口道|轻声道|低声道|沉声道|大声道|小声道|冷声道|柔声道|朗声道|厉声道|说道：|问道：|笑道：|开口：|解释：|回应：|提醒：|反问：|追问：|嘀咕：|喃喃：|道：|说：|问：|喊：|叫：)/g;
+
+  // Fallback for adverbial "<Name><1-4字>道：“" when not covered by fixed speechRe list
+  const advSpeechQuoteRe =
+    /(?:^|[，。！？；：、“”"\n\s])([\u4e00-\u9fff·•]{2,4}?)[\u4e00-\u9fff]{1,4}?道[：:]\s*([“"「][^”"」]{1,120}[”"」])/g;
 
   // Pattern 2: Direct Colon-Quote attribution (e.g. "赵毅：“……”" or "谭文彬：“……”")
   const colonQuoteRe = /(?:^|[，。！？；\n\s])([\u4e00-\u9fff·•]{2,5}?)[：:]\s*([“"「][^”"」]{1,120}[”"」])/g;
@@ -802,7 +808,7 @@ export async function analyzeBookCharacters(
 
   // Pattern 4: Subject action pattern for cross-verification
   const actionRe =
-    /(?:^|[，。！？；\n\s])([\u4e00-\u9fff·•]{2,5}?)(?:点了点头|摇了摇头|皱了皱眉|叹了口气|站起身|转过身|抬起头|低下头|看了看|走过来|走进来|笑了笑|愣了一下|心里一惊|心中一动|眯起眼|摆了摆手|撇了撇嘴)/g;
+    /(?:^|[，。！？；\n\s])([\u4e00-\u9fff·•]{2,5}?)(?:点了点头|摇了摇头|皱了皱眉|叹了口气|站起身|转过身|抬起头|低下头|看了看|走过来|走进来|笑了笑|愣了一下|心里一惊|心中一动|眯起眼|摆了摆手|撇了撇嘴|醒了|听到这话|坐起|伸手|摸了摸|拿出|打开门|眉毛一挑|放手术台上|推入病房)/g;
 
   // English dialogue pattern
   const enRe =
@@ -823,6 +829,7 @@ export async function analyzeBookCharacters(
       if (!text) continue;
 
       let m: RegExpExecArray | null;
+      const speechMatchedStarts = new Set<number>();
       speechRe.lastIndex = 0;
       while ((m = speechRe.exec(text)) !== null) {
         const name = cleanCandidateName(m[1]);
@@ -830,10 +837,22 @@ export async function analyzeBookCharacters(
         const st = getOrCreate(name);
         st.speechHits += 1;
         const namePos = m.index + m[0].indexOf(name);
+        speechMatchedStarts.add(namePos >= 0 ? namePos : m.index);
         // Grab the quote immediately following this speech attribution if present
         const afterVerb = text.slice(m.index + m[0].length, m.index + m[0].length + 140);
         const qm = afterVerb.match(/^\s*[“"「]([^”"」]{1,120})[”"」]/);
         scoreContext(st, text, namePos >= 0 ? namePos : m.index, name, qm?.[1]);
+      }
+
+      advSpeechQuoteRe.lastIndex = 0;
+      while ((m = advSpeechQuoteRe.exec(text)) !== null) {
+        const name = cleanCandidateName(m[1]);
+        if (!isValidChineseCharacterName(name)) continue;
+        const namePos = m.index + m[0].indexOf(name);
+        if (speechMatchedStarts.has(namePos >= 0 ? namePos : m.index)) continue;
+        const st = getOrCreate(name);
+        st.speechHits += 1;
+        scoreContext(st, text, namePos >= 0 ? namePos : m.index, name, m[2]);
       }
 
       colonQuoteRe.lastIndex = 0;
@@ -1026,7 +1045,13 @@ export async function analyzeBookCharacters(
   const minTotalHits = total > 200 ? 3 : total > 30 ? 2 : 1;
   const verified = allStats
     .filter((s) => !mergedDrop.has(s.name))
-    .filter((s) => s.speechHits >= 1 && s.speechHits + s.actionHits >= minTotalHits)
+    .filter(
+      (s) =>
+        (s.speechHits >= 1 && s.speechHits + s.actionHits >= minTotalHits) ||
+        (total <= 5 &&
+          s.actionHits >= 2 &&
+          (s.name.length === 3 || SURNAMES.has(s.name[0]) || COMPOUND_SURNAMES.some((cs) => s.name.startsWith(cs))))
+    )
     .sort((a, b) => b.speechHits * 2 + b.actionHits - (a.speechHits * 2 + a.actionHits))
     .slice(0, 180);
 
@@ -1166,22 +1191,29 @@ export interface TtsSegment {
 }
 
 const SPEECH_ATTRIB_VERBS_RE =
-  /(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|开口|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|道|说|问|喊|叫|叹|哼|骂|回|答)/;
+  /(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|诧异道|愕然道|语重心长道|疑惑道|激动道|无奈道|平静道|严肃道|认真道|幽幽道|迟疑道|脱口道|轻声道|低声道|沉声道|大声道|小声道|冷声道|柔声道|朗声道|厉声道|开口|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|道|说|问|喊|叫|叹|哼|骂|回|答)/;
 
-const LISTENER_PREFIX_RE = /(?:看着|望着|盯着|瞧着|瞪着|对着|向着|朝着|拉着|扶着|拍着|拦着|对|向|朝|给|和|跟|与|冲|替|帮|同|、|及)$/;
+const LISTENER_PREFIX_RE = /(?:看着|望着|盯着|瞧着|瞪着|对着|向着|朝着|拉着|扶着|拍着|拦着|放入|塞进|塞入|塞给|摸着|摸了摸|拍了拍|看到|看见|对|向|朝|给|和|跟|与|冲|替|帮|同|将|把|、|及)$/;
 
-/**
- * Find the most likely speaking character inside pure NARRATION text (never inside quotes!).
- * Distinguishes grammatical subject from listener/object ("A看着B，说道：" -> A speaks, not B),
- * prioritizes direct speech verbs/colons, then proximity to the quote.
- */
-function findSpeakerInNarration(
+const POSSESSIVE_PART_RE = /^的(?:手|头|额头|肩|肩膀|脸|背|胸|腰|腿|脚|手腕|衣|衣服|白大褂|衣袖|衣角|袖子|胳膊|眼睛|眼眶|目光|神色|脸色|表情|声音|话|名字|事|身边|面前|身后|身旁|方向)/;
+
+// Pure sound effects inside quotation marks (excludes human interjections like 啊/哈/哼/嗯/哦/喂/哎)
+const SOUND_EFFECT_QUOTE_RE =
+  /^(?:哆+|咚+|砰+|嘭+|哐+|咣+|铛+|叮+|铃+|哗啦+|沙沙+|啪+|叭+|噼里啪啦|嗒+|哒+|嚓+|咔擦+|咔嚓+|咔哒+|吱呀+|嘎吱+|轰隆+|轰+|咕噜+|扑通+|噗通+|嘀嗒+|滴答+|叮咚+|叮当+|哐当+|咣当+|咯吱+|嗡嗡+|唰+|嗖+)$/;
+
+function isPureSoundEffectQuote(cleanQuote: string): boolean {
+  const stripped = cleanQuote.replace(/[！!？?。.~…—\s]+/g, '');
+  if (!stripped) return false;
+  return SOUND_EFFECT_QUOTE_RE.test(stripped);
+}
+
+function findAllSpeakersInNarration(
   narrationText: string,
   namedChars: BookCharacterVoice[],
   preferLast: boolean
-): BookCharacterVoice | null {
+): BookCharacterVoice[] {
   const clean = narrationText.trim();
-  if (!clean) return null;
+  if (!clean) return [];
 
   const sortedChars = [...namedChars].sort((a, b) => b.name.length - a.name.length);
 
@@ -1207,10 +1239,16 @@ function findSpeakerInNarration(
         if (idx === -1) break;
         const endIdx = idx + term.length;
         const before = clean.slice(Math.max(0, idx - 6), idx);
-        const after = clean.slice(endIdx, Math.min(clean.length, endIdx + 22));
-        const isListener = LISTENER_PREFIX_RE.test(before) && !new RegExp(`^[，]?${SPEECH_ATTRIB_VERBS_RE.source}`).test(after);
-        const hasColon = /^[^，。！？\n]{0,18}[：:]\s*$/.test(after);
-        const hasSpeechVerb = new RegExp(`^[^，。！？\\n]{0,16}?${SPEECH_ATTRIB_VERBS_RE.source}`).test(after);
+        const after = clean.slice(endIdx, Math.min(clean.length, endIdx + 44));
+        const isPossessiveTarget = POSSESSIVE_PART_RE.test(after);
+        const hasColon = !isPossessiveTarget && /^[^。！？\n]{0,34}[：:]\s*$/.test(after);
+        const hasSpeechVerb =
+          !isPossessiveTarget &&
+          new RegExp(`^[^。！？\\n]{0,32}?${SPEECH_ATTRIB_VERBS_RE.source}`).test(after);
+        const isListener =
+          isPossessiveTarget ||
+          (LISTENER_PREFIX_RE.test(before) &&
+            !new RegExp(`^[，]?${SPEECH_ATTRIB_VERBS_RE.source}`).test(after));
         hits.push({
           ch,
           idx,
@@ -1224,7 +1262,7 @@ function findSpeakerInNarration(
     }
   }
 
-  if (hits.length === 0) return null;
+  if (hits.length === 0) return [];
 
   hits.sort((a, b) => {
     if (a.isListener !== b.isListener) return a.isListener ? 1 : -1;
@@ -1233,7 +1271,89 @@ function findSpeakerInNarration(
     return preferLast ? b.idx - a.idx : a.idx - b.idx;
   });
 
-  return hits[0].ch;
+  const ordered: BookCharacterVoice[] = [];
+  const seen = new Set<string>();
+  for (const h of hits) {
+    if (!seen.has(h.ch.name)) {
+      seen.add(h.ch.name);
+      ordered.push(h.ch);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Find the most likely speaking character inside pure NARRATION text (never inside quotes!).
+ * Distinguishes grammatical subject from listener/object ("A看着B，说道：" -> A speaks, not B),
+ * prioritizes direct speech verbs/colons, then proximity to the quote.
+ */
+function findSpeakerInNarration(
+  narrationText: string,
+  namedChars: BookCharacterVoice[],
+  preferLast: boolean
+): BookCharacterVoice | null {
+  const ordered = findAllSpeakersInNarration(narrationText, namedChars, preferLast);
+  return ordered[0] || null;
+}
+
+/**
+ * Detect characters directly addressed inside a quote (e.g. "范哥", "彬彬哥", "阿友", "小远哥")
+ * so the addressee is excluded from being misattributed as the speaker of that same quote.
+ */
+function findAddressedNamesInQuote(
+  cleanQuote: string,
+  namedChars: BookCharacterVoice[],
+  dialoguePair: BookCharacterVoice[]
+): Set<string> {
+  const addressed = new Set<string>();
+  const q = cleanQuote.trim();
+  if (!q) return addressed;
+
+  const surnameCount = new Map<string, number>();
+  for (const ch of namedChars) {
+    const s = ch.name[0];
+    surnameCount.set(s, (surnameCount.get(s) || 0) + 1);
+  }
+  const pairNames = new Set(dialoguePair.map((c) => c.name));
+
+  for (const ch of namedChars) {
+    const nameEsc = escapeRegExp(ch.name);
+    // Direct full-name vocative (e.g. "范树林，你…" or "我范树林…" wait: skip "我+Name" unless possessive/vocative — require start/punct before Name and boundary/你/您 after)
+    if (new RegExp(`(?:^|[，、！？\\s])${nameEsc}(?=[，、！？\\s你您])`).test(q)) {
+      addressed.add(ch.name);
+      continue;
+    }
+
+    const surname = ch.name[0];
+    const isUniqueSurname = (surnameCount.get(surname) || 0) === 1;
+    if (isUniqueSurname || pairNames.has(ch.name)) {
+      const sEsc = escapeRegExp(surname);
+      if (new RegExp(`${sEsc}(?:哥|姐|医生|大夫|老师|老板|队长|叔|婶|伯|姨|爷|奶|总|董|师父|师傅)(?=[，。！？、；\\s你您啊呀呢吧的]|$)`).test(q)) {
+        addressed.add(ch.name);
+        continue;
+      }
+    }
+
+    if (ch.name.length >= 3) {
+      const given = ch.name.slice(1);
+      const gEsc = escapeRegExp(given);
+      if (new RegExp(`(?:^|[，、！？\\s])${gEsc}(?=[，。！？、；\\s你您])`).test(q)) {
+        addressed.add(ch.name);
+        continue;
+      }
+
+      const c2 = ch.name[ch.name.length - 1];
+      const c2Esc = escapeRegExp(c2);
+      const nickRe = new RegExp(
+        `(?:^|[，、！？\\s你这那])${c2Esc}${c2Esc}(?:哥|姐)|(?:^|[，、！？\\s])阿${c2Esc}(?=[，。！？、；\\s你您]|$)|(?:^|[，、！？\\s])小${c2Esc}(?:哥|姐)?(?=[，。！？、；\\s你您]|$)|(?:^|[，、！？\\s])${c2Esc}子哥(?=[，。！？、；\\s你您]|$)`
+      );
+      if (nickRe.test(q)) {
+        addressed.add(ch.name);
+      }
+    }
+  }
+
+  return addressed;
 }
 
 /** Split overly long narration or dialogue into <= maxChars chunks so first-audio & streaming stay ahead of playback */
@@ -1370,25 +1490,150 @@ export function segmentChapterForMultiRole(
 
   const segments: TtsSegment[] = [];
   let lastSpeaker: BookCharacterVoice | null = null;
+  let lastQuoteSpeaker: BookCharacterVoice | null = null;
   let pendingQuoteSpeaker: BookCharacterVoice | null = null;
+  let nextUnattributedShouldAlternate = false;
+  let openQuoteSpeaker: BookCharacterVoice | null = null;
+  let openQuoteSpanCount = 0;
+  const dialoguePair: BookCharacterVoice[] = [];
 
-  const QUOTE_SPLIT_RE = /(“[^”]+”|"[^"]+"|「[^」]+」|^“[^”]+$|^「[^」]+$)/g;
+  const pushToPair = (ch: BookCharacterVoice | null | undefined) => {
+    if (!ch) return;
+    const existingIdx = dialoguePair.findIndex((c) => c.name === ch.name);
+    if (existingIdx !== -1) dialoguePair.splice(existingIdx, 1);
+    dialoguePair.unshift(ch);
+    if (dialoguePair.length > 2) dialoguePair.length = 2;
+  };
+
+  const QUOTE_SPLIT_RE = /(“[^”]+”|"[^"]+"|「[^」]+」|“[^”]+$|「[^」]+$)/g;
   const IS_QUOTE_RE = /^[“"「]/;
+  const charByName = new Map(namedChars.map((c) => [c.name, c]));
 
-  for (const para of paragraphs) {
+  const lookaheadSpeaker = (
+    fromParaIdx: number,
+    excludedNames: Set<string>,
+    avoidSpeaker?: BookCharacterVoice | null
+  ): BookCharacterVoice | null => {
+    const limit = Math.min(paragraphs.length, fromParaIdx + 16);
+    for (let k = fromParaIdx + 1; k < limit; k++) {
+      const p = paragraphs[k];
+      const pParts = p.split(QUOTE_SPLIT_RE).filter((s) => s.trim());
+      for (let pi = 0; pi < pParts.length; pi++) {
+        const part = pParts[pi];
+        if (IS_QUOTE_RE.test(part)) continue;
+        const cand = findSpeakerInNarration(part, namedChars, true);
+        if (!cand) continue;
+        const nextIsQuote = pi + 1 < pParts.length && IS_QUOTE_RE.test(pParts[pi + 1]);
+        const isAttrib =
+          nextIsQuote ||
+          LEADING_QUOTE_END_RE.test(part) ||
+          new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(part);
+        if (
+          isAttrib &&
+          !excludedNames.has(cand.name) &&
+          (!avoidSpeaker || cand.name !== avoidSpeaker.name)
+        ) {
+          return cand;
+        }
+      }
+    }
+    return null;
+  };
+
+  for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+    const para = paragraphs[pIdx];
+
+    // Handle multi-paragraph open quotation continuation
+    if (openQuoteSpeaker) {
+      const startsFreshQuote = /^[“「]/.test(para);
+      if (startsFreshQuote || openQuoteSpanCount >= 5) {
+        openQuoteSpeaker = null;
+        openQuoteSpanCount = 0;
+      } else {
+        openQuoteSpanCount += 1;
+        const closeMatch = para.match(/[”」]/);
+        if (closeMatch && closeMatch.index !== undefined) {
+          const spokenBeforeClose = para.slice(0, closeMatch.index).trim();
+          const restAfterClose = para.slice(closeMatch.index + 1).trim();
+          const closedSpeaker = openQuoteSpeaker;
+          openQuoteSpeaker = null;
+          openQuoteSpanCount = 0;
+          if (spokenBeforeClose) {
+            for (const piece of splitLongSegmentText(spokenBeforeClose, 26)) {
+              const { mood, prevMood: segPrevMood } = advanceMood(piece, true);
+              segments.push({
+                text: piece,
+                speaker: closedSpeaker.name,
+                voicePresetId: closedSpeaker.voicePresetId,
+                prevMood: segPrevMood,
+                mood,
+              });
+            }
+          }
+          if (!restAfterClose) {
+            continue;
+          }
+          // Continue parsing remainder after closing quote as narration below
+          const matchedRest = findSpeakerInNarration(restAfterClose, namedChars, true);
+          if (matchedRest) {
+            pushToPair(matchedRest);
+            if (matchedRest.name !== lastQuoteSpeaker?.name) {
+              lastSpeaker = matchedRest;
+            }
+          }
+          for (const piece of splitLongSegmentText(restAfterClose, 26)) {
+            const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
+            segments.push({
+              text: piece,
+              speaker: '旁白',
+              voicePresetId: narratorPreset,
+              prevMood: segPrevMood,
+              mood,
+            });
+          }
+          continue;
+        } else {
+          // Entire paragraph is still inside open quote
+          for (const piece of splitLongSegmentText(para, 26)) {
+            const { mood, prevMood: segPrevMood } = advanceMood(piece, true);
+            segments.push({
+              text: piece,
+              speaker: openQuoteSpeaker.name,
+              voicePresetId: openQuoteSpeaker.voicePresetId,
+              prevMood: segPrevMood,
+              mood,
+            });
+          }
+          continue;
+        }
+      }
+    }
+
     const parts = para.split(QUOTE_SPLIT_RE).filter((s) => s.trim());
     const hasQuote = parts.some((p) => IS_QUOTE_RE.test(p));
 
     if (!hasQuote) {
-      // Pure narration paragraph — search only narration, update lastSpeaker and lock pendingQuoteSpeaker if ending with ':' or speech verb
-      const matched = findSpeakerInNarration(para, namedChars, true);
+      // Pure narration paragraph — seed dialoguePair, update lastSpeaker and follow-up beat state
+      const allMentioned = findAllSpeakersInNarration(para, namedChars, true);
+      for (let mi = allMentioned.length - 1; mi >= 0; mi--) {
+        pushToPair(allMentioned[mi]);
+      }
+      const matched = allMentioned[0] || null;
       const endsWithLeadIn =
         LEADING_QUOTE_END_RE.test(para) ||
         new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(para);
       if (matched) {
-        lastSpeaker = matched;
         if (endsWithLeadIn) {
+          lastSpeaker = matched;
           pendingQuoteSpeaker = matched;
+          nextUnattributedShouldAlternate = false;
+        } else if (lastQuoteSpeaker && matched.name === lastQuoteSpeaker.name) {
+          // Action beat by the person who just spoke -> next unattributed quote should belong to the interlocutor
+          lastSpeaker = matched;
+          nextUnattributedShouldAlternate = dialoguePair.length >= 2;
+        } else {
+          lastSpeaker = matched;
+          nextUnattributedShouldAlternate = false;
         }
       }
       pendingLeadInText = endsWithLeadIn ? para.slice(-80) : '';
@@ -1405,12 +1650,16 @@ export function segmentChapterForMultiRole(
       continue;
     }
 
-    // Paragraph contains dialogue quotes: attribute each quote strictly from narration parts!
+    // Paragraph contains dialogue quotes: attribute each quote strictly from narration parts & turn-taking state!
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       const isQuote = IS_QUOTE_RE.test(part);
       if (!isQuote) {
-        const matched = findSpeakerInNarration(part, namedChars, true);
+        const allMentioned = findAllSpeakersInNarration(part, namedChars, true);
+        for (let mi = allMentioned.length - 1; mi >= 0; mi--) {
+          pushToPair(allMentioned[mi]);
+        }
+        const matched = allMentioned[0] || null;
         const endsWithLeadIn =
           LEADING_QUOTE_END_RE.test(part) ||
           new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(part);
@@ -1418,9 +1667,22 @@ export function segmentChapterForMultiRole(
           lastSpeaker = matched;
           if (endsWithLeadIn) {
             pendingQuoteSpeaker = matched;
+            nextUnattributedShouldAlternate = false;
           }
         }
         pendingLeadInText = endsWithLeadIn ? part.slice(-80) : '';
+
+        // Skip bare script-style speaker prefixes right before a quote (e.g. "范树林：")
+        const cleanBareLabel = part.trim().replace(/[：:]\s*$/, '');
+        const isBareScriptLabel =
+          LEADING_QUOTE_END_RE.test(part.trim()) &&
+          i + 1 < parts.length &&
+          IS_QUOTE_RE.test(parts[i + 1]) &&
+          charByName.has(cleanBareLabel);
+        if (isBareScriptLabel) {
+          continue;
+        }
+
         for (const piece of splitLongSegmentText(part, 26)) {
           const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
           segments.push({
@@ -1432,36 +1694,104 @@ export function segmentChapterForMultiRole(
           });
         }
       } else {
-        // Determine speaker for this quote:
+        const prevPart = i > 0 && !IS_QUOTE_RE.test(parts[i - 1]) ? parts[i - 1] : '';
+        const nextPart = i + 1 < parts.length && !IS_QUOTE_RE.test(parts[i + 1]) ? parts[i + 1] : '';
+        const cleanQuote = part.replace(/^[“"「]|[”"」]$/g, '');
+
+        // Sound effects or inline narrative term quotes ("何不食肉糜"了) belong to Narrator and do NOT disturb dialogue turn-taking state
+        const isInlineNarrativeTerm =
+          !LEADING_QUOTE_END_RE.test(prevPart.trim()) &&
+          /^[的得地了着过]/.test(nextPart.trim());
+        if (isPureSoundEffectQuote(cleanQuote) || isInlineNarrativeTerm) {
+          const rawCue = [prevPart || pendingLeadInText, nextPart].filter(Boolean).join(' ').trim();
+          const contextCue = rawCue ? rawCue.slice(-80) : undefined;
+          pendingLeadInText = '';
+          for (const piece of splitLongSegmentText(cleanQuote, 26)) {
+            const { mood, prevMood: segPrevMood } = advanceMood(piece, false, contextCue);
+            segments.push({
+              text: piece,
+              speaker: '旁白',
+              voicePresetId: narratorPreset,
+              contextCue,
+              prevMood: segPrevMood,
+              mood,
+            });
+          }
+          continue;
+        }
+
+        const addressedNames = findAddressedNamesInQuote(cleanQuote, namedChars, dialoguePair);
+        const pickPartnerNotAddressed = (avoid?: BookCharacterVoice | null): BookCharacterVoice | null => {
+          return (
+            dialoguePair.find(
+              (c) => !addressedNames.has(c.name) && (!avoid || c.name !== avoid.name)
+            ) || null
+          );
+        };
+
         // 1) Nearest narration right before this quote
         let sp: BookCharacterVoice | null = null;
-        const prevPart = i > 0 && !IS_QUOTE_RE.test(parts[i - 1]) ? parts[i - 1] : '';
         if (prevPart) {
           sp = findSpeakerInNarration(prevPart, namedChars, true);
         }
-        // 2) Or post-quote attribution right after this quote ("..." 谭文彬笑道)
-        const nextPart = i + 1 < parts.length && !IS_QUOTE_RE.test(parts[i + 1]) ? parts[i + 1] : '';
+        // 2) Post-quote attribution right after this quote ("..." 谭文彬笑道)
         if (!sp && nextPart) {
           sp = findSpeakerInNarration(nextPart, namedChars, false);
         }
-        // 3) Or pending cross-paragraph lead-in ("谭文彬一边跑还一边喊：" -> next para quote)
+        // 3) Pending cross-paragraph lead-in ("谭文彬一边跑还一边喊：" -> next para quote)
         if (!sp && pendingQuoteSpeaker) {
           sp = pendingQuoteSpeaker;
         }
-        // 4) Fallback to lastSpeaker
+
+        // If an explicit-less / inherited candidate happens to be directly addressed inside the quote, reject it
+        if (sp && addressedNames.has(sp.name)) {
+          sp =
+            pickPartnerNotAddressed(sp) ||
+            lookaheadSpeaker(pIdx, addressedNames, sp) ||
+            null;
+        }
+
+        // 4) Unattributed quote: alternate between active dialoguePair when established, else lookahead or lastSpeaker
         if (!sp) {
-          sp = lastSpeaker;
+          if (nextUnattributedShouldAlternate && lastQuoteSpeaker) {
+            sp =
+              pickPartnerNotAddressed(lastQuoteSpeaker) ||
+              lookaheadSpeaker(pIdx, addressedNames, lastQuoteSpeaker) ||
+              (lastSpeaker && !addressedNames.has(lastSpeaker.name) ? lastSpeaker : null);
+          } else {
+            const candidate: BookCharacterVoice | null = lastSpeaker || lastQuoteSpeaker;
+            if (candidate && !addressedNames.has(candidate.name)) {
+              sp = candidate;
+            } else {
+              sp =
+                pickPartnerNotAddressed(candidate) ||
+                lookaheadSpeaker(pIdx, addressedNames, candidate) ||
+                candidate;
+            }
+          }
         }
 
         const rawCue = [prevPart || pendingLeadInText, nextPart].filter(Boolean).join(' ').trim();
         const contextCue = rawCue ? rawCue.slice(-80) : undefined;
         pendingLeadInText = '';
 
-        const cleanQuote = part.replace(/^[“"「]|[”"」]$/g, '');
         const quotePieces = splitLongSegmentText(cleanQuote, 26);
         if (sp) {
           lastSpeaker = sp;
+          lastQuoteSpeaker = sp;
+          pushToPair(sp);
           pendingQuoteSpeaker = null;
+          nextUnattributedShouldAlternate = true;
+
+          // If this quote opened with “/「 without a closing ”/」 at the end of the paragraph, keep speaker for continuation paragraphs
+          const isUnclosedOpenQuote =
+            i === parts.length - 1 &&
+            ((part.startsWith('“') && !part.endsWith('”')) ||
+              (part.startsWith('「') && !part.endsWith('」')));
+          if (isUnclosedOpenQuote) {
+            openQuoteSpeaker = sp;
+            openQuoteSpanCount = 0;
+          }
         }
         for (const piece of quotePieces) {
           const { mood, prevMood: segPrevMood } = advanceMood(piece, true, contextCue);

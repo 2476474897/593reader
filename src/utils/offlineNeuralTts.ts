@@ -15,6 +15,40 @@ import {
 
 export type { VoiceDspProfile };
 
+export interface TtsTelemetryEvent {
+  ts: number;
+  event:
+    | 'worker_boot_start'
+    | 'worker_ready'
+    | 'worker_assets_loaded'
+    | 'worker_init_done'
+    | 'worker_failed'
+    | 'synth_cache_hit'
+    | 'synth_worker_start'
+    | 'synth_worker_done'
+    | 'synth_main_start'
+    | 'synth_main_done'
+    | 'audio_play_start'
+    | 'audio_play_end'
+    | 'audio_play_fallback';
+  [key: string]: any;
+}
+
+let telemetryListener: ((ev: TtsTelemetryEvent) => void) | null = null;
+
+export function setTtsTelemetryListener(listener: ((ev: TtsTelemetryEvent) => void) | null): void {
+  telemetryListener = listener;
+}
+
+function emitTelemetry(event: TtsTelemetryEvent['event'], data?: Record<string, any>): void {
+  if (!telemetryListener) return;
+  try {
+    telemetryListener({ ts: Date.now(), event, ...data });
+  } catch {
+    // ignore listener error
+  }
+}
+
 const createPiperPhonemize: any =
   typeof createPiperPhonemizeImport === 'function'
     ? createPiperPhonemizeImport
@@ -281,9 +315,14 @@ export function isNeuralModelReady(): boolean {
   return workerSessionReady || sessionCache.has('vits-zh-hf-fanchen-C');
 }
 
+interface WorkerJobResult {
+  blob: Blob | null;
+  pureMs?: number;
+}
+
 const workerPendingJobs = new Map<
   string,
-  { resolve: (blob: Blob | null) => void; reject: (err: Error) => void }
+  { resolve: (res: WorkerJobResult) => void; reject: (err: Error) => void }
 >();
 
 function canUseTtsWorker(): boolean {
@@ -295,6 +334,7 @@ function failAndTerminateWorker(reason: string): void {
   const err = new Error(reason);
   workerFailed = true;
   workerSessionReady = false;
+  emitTelemetry('worker_failed', { reason });
   if (ttsWorkerInstance) {
     try {
       ttsWorkerInstance.terminate();
@@ -329,6 +369,8 @@ function ensureTtsWorkerReady(): Promise<Worker> {
   if (workerReadyPromise) return workerReadyPromise;
 
   workerReadyPromise = new Promise<Worker>((resolve, reject) => {
+    const bootStarted = performance.now();
+    emitTelemetry('worker_boot_start');
     let settled = false;
     const startupTimer = window.setTimeout(() => {
       failAndTerminateWorker('TTS worker startup timeout');
@@ -340,6 +382,7 @@ function ensureTtsWorkerReady(): Promise<Worker> {
       window.clearTimeout(startupTimer);
       resolveWorkerReady = null;
       rejectWorkerReady = null;
+      emitTelemetry('worker_ready', { ms: Math.round(performance.now() - bootStarted) });
       resolve(w);
     };
     rejectWorkerReady = (err: Error) => {
@@ -380,16 +423,17 @@ function ensureTtsWorkerReady(): Promise<Worker> {
         if (!pending) return;
         workerPendingJobs.delete(data.id);
 
+        const pureMs = typeof data.pureMs === 'number' ? data.pureMs : undefined;
         if (data.cancelled) {
-          pending.resolve(null);
+          pending.resolve({ blob: null, pureMs });
         } else if (data.empty) {
-          pending.resolve(new Blob([], { type: 'audio/wav' }));
+          pending.resolve({ blob: new Blob([], { type: 'audio/wav' }), pureMs });
         } else if (data.error) {
           pending.reject(new Error(data.error));
         } else if (data.wavBuffer) {
-          pending.resolve(new Blob([data.wavBuffer], { type: 'audio/wav' }));
+          pending.resolve({ blob: new Blob([data.wavBuffer], { type: 'audio/wav' }), pureMs });
         } else {
-          pending.resolve(null);
+          pending.resolve({ blob: null, pureMs });
         }
       };
       w.onerror = (ev) => {
@@ -413,14 +457,21 @@ function ensureTtsWorkerInitialized(): Promise<void> {
 
   workerInitPromise = (async () => {
     const worker = await ensureTtsWorkerReady();
+    const assetStart = performance.now();
     const [wasmBinary, modelBuffer] = await Promise.all([
       fetchLocalAssetBuffer('ort-wasm-simd-threaded.wasm'),
       fetchLocalAssetBuffer('vits-zh-hf-fanchen-C.onnx'),
     ]);
+    emitTelemetry('worker_assets_loaded', {
+      ms: Math.round(performance.now() - assetStart),
+      wasmBytes: wasmBinary.byteLength,
+      modelBytes: modelBuffer.byteLength,
+    });
     if (!canUseTtsWorker() || ttsWorkerInstance !== worker) {
       throw new Error('TTS worker terminated during asset load');
     }
 
+    const initStart = performance.now();
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const initTimer = window.setTimeout(() => {
@@ -433,6 +484,7 @@ function ensureTtsWorkerInitialized(): Promise<void> {
         window.clearTimeout(initTimer);
         resolveWorkerInit = null;
         rejectWorkerInit = null;
+        emitTelemetry('worker_init_done', { ms: Math.round(performance.now() - initStart) });
         resolve();
       };
       rejectWorkerInit = (err: Error) => {
@@ -481,6 +533,15 @@ async function runInTtsWorker(params: {
 
   const id = `job_${++workerJobSeq}`;
   const timeoutMs = params.priority === 'low' ? 90000 : 35000;
+  const dispatchAt = performance.now();
+  const queueSize = workerPendingJobs.size;
+  emitTelemetry('synth_worker_start', {
+    jobId: id,
+    priority: params.priority,
+    chars: params.text.length,
+    queueSize,
+    textPreview: params.text.slice(0, 20),
+  });
   return new Promise((resolve, reject) => {
     let settled = false;
     const jobTimer = window.setTimeout(() => {
@@ -495,10 +556,28 @@ async function runInTtsWorker(params: {
     }, timeoutMs);
 
     workerPendingJobs.set(id, {
-      resolve: (blob) => {
+      resolve: ({ blob, pureMs }) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(jobTimer);
+        const ms = Math.round(performance.now() - dispatchAt);
+        const effectivePureMs = pureMs ?? ms;
+        const queueMs = Math.max(0, ms - effectivePureMs);
+        const wavBytes = blob ? blob.size : 0;
+        const audioSec = wavBytes > 44 ? Number(((wavBytes - 44) / 2 / 16000).toFixed(2)) : 0;
+        const rtf = audioSec > 0 ? Number((effectivePureMs / 1000 / audioSec).toFixed(3)) : undefined;
+        emitTelemetry('synth_worker_done', {
+          jobId: id,
+          priority: params.priority,
+          chars: params.text.length,
+          ms,
+          pureMs: effectivePureMs,
+          queueMs,
+          wavBytes,
+          audioSec,
+          rtf,
+          cancelled: blob === null,
+        });
         resolve(blob);
       },
       reject: (err) => {
@@ -763,7 +842,7 @@ export async function synthesizeOfflineNeuralWav(params: {
     params.prevMood
   );
   const cacheKey = [
-    'v3',
+    'v4',
     normalizedModelId,
     params.speakerId ?? 0,
     params.pitchRatio.toFixed(3),
@@ -775,12 +854,31 @@ export async function synthesizeOfflineNeuralWav(params: {
     cleanInput,
   ].join('|');
 
+  const cacheLookupStart = performance.now();
   const memHit = getMemCachedAudio(cacheKey);
-  if (memHit) return memHit;
+  if (memHit) {
+    emitTelemetry('synth_cache_hit', {
+      layer: 'mem',
+      chars: cleanInput.length,
+      ms: Math.round(performance.now() - cacheLookupStart),
+      blobBytes: memHit.size,
+      priority: params.priority || 'high',
+    });
+    predecodeTtsBlob(memHit);
+    return memHit;
+  }
 
   const idbHit = await getIdbCachedAudio(cacheKey);
   if (idbHit) {
+    emitTelemetry('synth_cache_hit', {
+      layer: 'idb',
+      chars: cleanInput.length,
+      ms: Math.round(performance.now() - cacheLookupStart),
+      blobBytes: idbHit.size,
+      priority: params.priority || 'high',
+    });
     setMemCachedAudio(cacheKey, idbHit);
+    predecodeTtsBlob(idbHit);
     return idbHit;
   }
 
@@ -802,6 +900,7 @@ export async function synthesizeOfflineNeuralWav(params: {
       if (workerBlob && workerBlob.size > 44) {
         setMemCachedAudio(cacheKey, workerBlob);
         void setIdbCachedAudio(cacheKey, workerBlob);
+        predecodeTtsBlob(workerBlob);
         return workerBlob;
       }
       if (workerBlob === null) {
@@ -814,6 +913,12 @@ export async function synthesizeOfflineNeuralWav(params: {
   }
 
   // Main-thread fallback (Electron file:// or Huayan/custom model) with yield between sentences
+  const mainStartAt = performance.now();
+  emitTelemetry('synth_main_start', {
+    modelId: normalizedModelId,
+    chars: cleanInput.length,
+    priority: params.priority || 'high',
+  });
   const myEpoch = synthesisEpoch;
   const { kind, config, session } = await getOrLoadNeuralSession(normalizedModelId);
   const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
@@ -863,9 +968,9 @@ export async function synthesizeOfflineNeuralWav(params: {
       const tailPauseSec =
         sIdx === sentences.length - 1
           ? isCommaEnd
-            ? 0.02
-            : Math.min(0.06, prosody.pauseSec)
-          : prosody.pauseSec;
+            ? 0.05
+            : Math.min(0.095, prosody.pauseSec)
+          : Math.min(0.18, prosody.pauseSec);
       pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       await new Promise((r) => window.setTimeout(r, 0));
     }
@@ -921,9 +1026,9 @@ export async function synthesizeOfflineNeuralWav(params: {
       const tailPauseSec =
         sIdx === sentences.length - 1
           ? isCommaEnd
-            ? 0.02
-            : Math.min(0.06, prosody.pauseSec)
-          : prosody.pauseSec;
+            ? 0.05
+            : Math.min(0.095, prosody.pauseSec)
+          : Math.min(0.18, prosody.pauseSec);
       pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       await new Promise((r) => window.setTimeout(r, 0));
     }
@@ -938,15 +1043,32 @@ export async function synthesizeOfflineNeuralWav(params: {
     off += c.length;
   }
   const wavBlob = new Blob([encodePcmToWavBuffer(limitPcmSoft(merged), sampleRate)], { type: 'audio/wav' });
+  const mainMs = Math.round(performance.now() - mainStartAt);
+  const audioSec = wavBlob.size > 44 ? Number(((wavBlob.size - 44) / 2 / sampleRate).toFixed(2)) : 0;
+  emitTelemetry('synth_main_done', {
+    modelId: normalizedModelId,
+    chars: cleanInput.length,
+    ms: mainMs,
+    wavBytes: wavBlob.size,
+    audioSec,
+    rtf: audioSec > 0 ? Number((mainMs / 1000 / audioSec).toFixed(3)) : undefined,
+  });
   setMemCachedAudio(cacheKey, wavBlob);
   void setIdbCachedAudio(cacheKey, wavBlob);
+  predecodeTtsBlob(wavBlob);
   return wavBlob;
 }
 
-// Singleton Audio element + AudioContext fallback unlocked synchronously during iOS/Android user tap gesture
+const isIOSDevice =
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+// Singleton Audio element + AudioContext + decoded AudioBuffer cache for low-latency playback
 let sharedAudio: HTMLAudioElement | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 let activeAudioCancel: (() => void) | null = null;
+const decodedAudioCache = new WeakMap<Blob, Promise<AudioBuffer>>();
 const SILENT_WAV =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -960,6 +1082,27 @@ function getOrCreateAudioContext(): AudioContext | null {
     return sharedAudioCtx;
   } catch {
     return null;
+  }
+}
+
+function decodeBlobWithContext(ctx: AudioContext, blob: Blob): Promise<AudioBuffer> {
+  const existing = decodedAudioCache.get(blob);
+  if (existing) return existing;
+  const p = blob
+    .arrayBuffer()
+    .then((buf) => ctx.decodeAudioData(buf.slice(0)))
+    .catch((err) => {
+      decodedAudioCache.delete(blob);
+      throw err;
+    });
+  decodedAudioCache.set(blob, p);
+  return p;
+}
+
+export function predecodeTtsBlob(blob: Blob | null): void {
+  if (isIOSDevice || !blob || blob.size <= 44) return;
+  if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
+    void decodeBlobWithContext(sharedAudioCtx, blob).catch(() => {});
   }
 }
 
@@ -1016,10 +1159,13 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
   }
 
   return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
     let settled = false;
     let cancelled = false;
+    let blobUrl: string | null = null;
     let ctxSource: AudioBufferSourceNode | null = null;
+    let activeEngine: 'html_audio' | 'audio_context' = isIOSDevice ? 'html_audio' : 'audio_context';
+    let wavSec = Number(((blob.size - 44) / 2 / 16000).toFixed(3));
+    const playStartAt = performance.now();
 
     if (!sharedAudio) {
       sharedAudio = new Audio();
@@ -1032,17 +1178,46 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
     const finish = () => {
       if (settled) return;
       settled = true;
+      const playMs = Math.round(performance.now() - playStartAt);
+      const overheadMs = Math.max(0, playMs - Math.round(wavSec * 1000));
+      emitTelemetry('audio_play_end', {
+        engine: activeEngine,
+        blobBytes: blob.size,
+        wavSec,
+        playMs,
+        overheadMs,
+        cancelled,
+      });
       if (activeAudioCancel === cancelPlayback) {
         activeAudioCancel = null;
       }
-      if (audio.onended === finish) audio.onended = null;
-      if (audio.onerror === finish) audio.onerror = null;
+      if (audio.onended === onHtmlEnded) audio.onended = null;
+      if (audio.onerror === onHtmlError) audio.onerror = null;
       if (ctxSource) {
         ctxSource.onended = null;
         ctxSource = null;
       }
-      URL.revokeObjectURL(url);
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
       resolve();
+    };
+
+    const onHtmlEnded = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        wavSec = Number(audio.duration.toFixed(3));
+      }
+      finish();
+    };
+
+    const onHtmlError = () => {
+      emitTelemetry('audio_play_fallback', {
+        engine: 'html_audio',
+        blobBytes: blob.size,
+        error: 'HTMLAudioElement onerror',
+      });
+      finish();
     };
 
     const cancelPlayback = () => {
@@ -1067,34 +1242,81 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
     };
 
     activeAudioCancel = cancelPlayback;
-    audio.onended = finish;
-    audio.onerror = finish;
-    audio.src = url;
-    audio.play().catch(async () => {
-      if (cancelled || settled) return;
-      audio.onended = null;
-      audio.onerror = null;
-      try {
-        const ctx = getOrCreateAudioContext();
-        if (ctx) {
-          if (ctx.state === 'suspended') {
-            await ctx.resume().catch(() => {});
-          }
-          const arrayBuf = await blob.arrayBuffer();
-          const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
-          if (cancelled || settled) return;
-          const src = ctx.createBufferSource();
-          src.buffer = audioBuf;
-          src.connect(ctx.destination);
-          ctxSource = src;
-          src.onended = finish;
-          src.start(0);
-          return;
-        }
-      } catch {
-        // fallback failed
+
+    const playViaAudioContext = async (): Promise<boolean> => {
+      const ctx = getOrCreateAudioContext();
+      if (!ctx) return false;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
       }
-      finish();
-    });
+      if (ctx.state !== 'running' || cancelled || settled) return false;
+      const audioBuf = await decodeBlobWithContext(ctx, blob);
+      if (cancelled || settled) return true;
+      wavSec = Number(audioBuf.duration.toFixed(3));
+      activeEngine = 'audio_context';
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ctx.destination);
+      ctxSource = src;
+      src.onended = finish;
+      src.start(0);
+      return true;
+    };
+
+    const playViaHtmlAudio = () => {
+      if (cancelled || settled) return;
+      activeEngine = 'html_audio';
+      blobUrl = URL.createObjectURL(blob);
+      audio.onended = onHtmlEnded;
+      audio.onerror = onHtmlError;
+      audio.src = blobUrl;
+      audio.play().catch(async (playErr: any) => {
+        if (cancelled || settled) return;
+        audio.onended = null;
+        audio.onerror = null;
+        emitTelemetry('audio_play_fallback', {
+          engine: 'audio_context',
+          blobBytes: blob.size,
+          error: playErr?.message || String(playErr || 'play rejected'),
+        });
+        try {
+          if (await playViaAudioContext()) return;
+        } catch (ctxErr: any) {
+          emitTelemetry('audio_play_fallback', {
+            engine: 'audio_context',
+            blobBytes: blob.size,
+            error: ctxErr?.message || String(ctxErr || 'AudioContext failed'),
+          });
+        }
+        finish();
+      });
+    };
+
+    if (!isIOSDevice) {
+      emitTelemetry('audio_play_start', { engine: 'audio_context', blobBytes: blob.size });
+      void playViaAudioContext()
+        .then((started) => {
+          if (!started && !cancelled && !settled) {
+            emitTelemetry('audio_play_fallback', {
+              engine: 'html_audio',
+              blobBytes: blob.size,
+              error: 'AudioContext unavailable or suspended',
+            });
+            playViaHtmlAudio();
+          }
+        })
+        .catch((ctxErr: any) => {
+          if (cancelled || settled) return;
+          emitTelemetry('audio_play_fallback', {
+            engine: 'html_audio',
+            blobBytes: blob.size,
+            error: ctxErr?.message || String(ctxErr || 'AudioContext decode error'),
+          });
+          playViaHtmlAudio();
+        });
+    } else {
+      emitTelemetry('audio_play_start', { engine: 'html_audio', blobBytes: blob.size });
+      playViaHtmlAudio();
+    }
   });
 }
