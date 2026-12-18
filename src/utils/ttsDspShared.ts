@@ -716,7 +716,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'question',
-    re: /问道|反问|追问|疑惑|纳闷|不解|奇道|疑道|难道|是不是|怎么会|为什么|干嘛|凭什么|究竟|到底|真的假的|莫非|岂不是|何必|谁知/g,
+    re: /疑惑|纳闷|不解|难道|是不是|怎么会|为什么|干嘛|凭什么|究竟|到底|真的假的|莫非|岂不是|何必|谁知/g,
     weight: 1.25,
   },
   {
@@ -746,6 +746,8 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
 ];
 
+const QUESTION_CUE_ONLY_RE = /问道|反问|追问|奇道|疑道/g;
+const LAUGHTER_TEXT_RE = /呵呵|哈哈|嘿嘿|嘻嘻/;
 const MIRACLE_SURPRISE_RE = /居然|竟然/g;
 const CALM_CONTEXT_RE = /平静|冷静|淡定|面不改色|波澜不惊|心如止水/;
 
@@ -798,6 +800,18 @@ export function analyzeSentenceProsody(
     }
     if (bodyHits > 0) {
       scores[entry.mood] += bodyHits * entry.weight * 1.0;
+    }
+  }
+
+  // Speech attribution verbs like "问道" cue dialogue lines as questions without turning narration itself interrogative
+  const qCueHits = countMatches(QUESTION_CUE_ONLY_RE, cue);
+  if (qCueHits > 0) {
+    scores.question += qCueHits * 1.25 * 2.2;
+  }
+  if (isDialogue) {
+    const qBodyHits = countMatches(QUESTION_CUE_ONLY_RE, s);
+    if (qBodyHits > 0) {
+      scores.question += qBodyHits * 1.25 * 1.0;
     }
   }
 
@@ -854,6 +868,11 @@ export function analyzeSentenceProsody(
   // Previous-clause emotional inertia (smooth continuity, avoids jarring jumps)
   if (prevMood && prevMood !== 'neutral') {
     scores[prevMood] += 0.4;
+  }
+
+  // Laughter lines without question marks should stay cheerful rather than inheriting question prosody
+  if (LAUGHTER_TEXT_RE.test(s) && !/[？?]/.test(s)) {
+    scores.question *= 0.2;
   }
 
   let bestMood: SentenceMood = 'neutral';

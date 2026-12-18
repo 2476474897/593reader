@@ -1267,7 +1267,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     );
   }, [currentChapter?.plainText, charVoices, ttsPresetId, ttsConfig.multiRoleEnabled]);
 
-  // Silent background Worker model prewarm + pre-synthesize first 3 upcoming clauses so Play starts instantaneously
+  // Silent background Worker model prewarm + pre-synthesize first 2 upcoming clauses at resume/start position
   useEffect(() => {
     if (loading || pdfBuffer || comicPages || ttsPlaying || currentChapterSegments.length === 0) return;
     if (ttsConfig.provider && ttsConfig.provider !== 'offline_neural' && (ttsConfig.provider as string) !== 'edge_neural') {
@@ -1277,18 +1277,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        await prewarmTtsModelsForSegments(currentChapterSegments);
+        const resume = ttsResumeRef.current;
+        const multiRole = ttsConfig.multiRoleEnabled !== false && charVoices.length > 1;
+        const hasValidResumeInOtherChap =
+          Boolean(resume) &&
+          resume!.chapterIndex >= 0 &&
+          resume!.chapterIndex < chapters.length &&
+          resume!.chapterIndex !== chapterIdx &&
+          Boolean(chapters[resume!.chapterIndex]?.plainText);
+        const targetSegs = hasValidResumeInOtherChap
+          ? segmentChapterForMultiRole(
+              chapters[resume!.chapterIndex].plainText,
+              charVoices,
+              ttsPresetId,
+              multiRole
+            )
+          : currentChapterSegments;
+        if (targetSegs.length === 0) return;
+
+        await prewarmTtsModelsForSegments(targetSegs);
         if (cancelled || !isNeuralModelReady()) return;
 
-        const resume = ttsResumeRef.current;
+        const targetChapIdx = hasValidResumeInOtherChap ? resume!.chapterIndex : chapterIdx;
         const startIdx =
-          resume && resume.chapterIndex === chapterIdx
-            ? Math.max(0, Math.min(currentChapterSegments.length - 1, resume.segmentIndex))
+          resume && resume.chapterIndex === targetChapIdx
+            ? Math.max(0, Math.min(targetSegs.length - 1, resume.segmentIndex))
             : 0;
 
-        for (let offset = 0; offset < 3; offset++) {
+        for (let offset = 0; offset < 2; offset++) {
           if (cancelled) break;
-          const seg = currentChapterSegments[startIdx + offset];
+          const seg = targetSegs[startIdx + offset];
           if (!seg || !seg.text.trim()) continue;
           const preset = getVoicePreset(seg.voicePresetId);
           await prepareTtsSegmentAudio(
@@ -1305,13 +1323,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       } catch {
         // ignore prewarm failure
       }
-    }, 500);
+    }, 900);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [loading, pdfBuffer, comicPages, ttsPlaying, chapterIdx, currentChapterSegments, ttsConfig]);
+  }, [loading, pdfBuffer, comicPages, ttsPlaying, chapterIdx, chapters, currentChapterSegments, charVoices, ttsPresetId, ttsConfig]);
 
   // Highlight currently read paragraph & smoothly scroll it into view
   useEffect(() => {
@@ -1396,6 +1414,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       segmentCharRatios?: number[];
       persistResume?: boolean;
       autoContinueNext?: boolean;
+      initialPrefetchMap?: Map<number, Promise<Blob | null>>;
+      isAutoContinuation?: boolean;
     }
   ) => {
     const sessionId = ++ttsSessionIdRef.current;
@@ -1408,6 +1428,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const startOffset = options?.startOffset ?? 0;
     const shouldPersist = options?.persistResume !== false;
     const totalChapterSegments = Math.max(1, startOffset + segments.length);
+
+    if (!options?.isAutoContinuation) {
+      // Clear stale idle-prewarm queue jobs before scheduling active playback so startup never waits behind wrong segments
+      cancelPendingTtsSynthesis();
+    }
 
     if (import.meta.env.DEV) {
       lastAudioEndedAtRef.current = null;
@@ -1422,10 +1447,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     prewarmTtsModelsForSegments(segments);
 
-    const prefetchMap = new Map<number, Promise<Blob | null>>();
+    const prefetchMap = options?.initialPrefetchMap
+      ? new Map<number, Promise<Blob | null>>(options.initialPrefetchMap)
+      : new Map<number, Promise<Blob | null>>();
     let scheduledRate = ttsRateRef.current;
     let lastSavedBookPct = -1;
     let lastSyncedChapIdx = -1;
+    const nextChapterHolder: {
+      current: {
+        chapterIndex: number;
+        segments: TtsSegment[];
+        prefetchMap: Map<number, Promise<Blob | null>>;
+      } | null;
+    } = { current: null };
+    let nextChapterPreparedAttempted = false;
 
     const schedulePrefetch = (idx: number, priority: 'high' | 'low') => {
       if (
@@ -1455,6 +1490,55 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       );
     };
 
+    const scheduleNextChapterPrefetch = (nextSegIdx: number) => {
+      if (
+        nextSegIdx < 0 ||
+        !options?.autoContinueNext ||
+        playChapterIdx + 1 >= chapters.length ||
+        ttsAbortRef.current ||
+        sessionId !== ttsSessionIdRef.current
+      ) {
+        return;
+      }
+      const nextChapIdx = playChapterIdx + 1;
+      if (!nextChapterHolder.current && !nextChapterPreparedAttempted) {
+        nextChapterPreparedAttempted = true;
+        const nextText = chapters[nextChapIdx]?.plainText || '';
+        if (!nextText) return;
+        const nextSegs = segmentChapterForMultiRole(
+          nextText,
+          charVoices,
+          ttsPresetId,
+          ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
+        );
+        if (nextSegs.length === 0) return;
+        nextChapterHolder.current = {
+          chapterIndex: nextChapIdx,
+          segments: nextSegs,
+          prefetchMap: new Map<number, Promise<Blob | null>>(),
+        };
+      }
+      const nextChapterPrep = nextChapterHolder.current;
+      if (!nextChapterPrep || nextSegIdx >= nextChapterPrep.segments.length) return;
+      if (nextChapterPrep.prefetchMap.has(nextSegIdx)) return;
+      const seg = nextChapterPrep.segments[nextSegIdx];
+      if (!seg.text.trim()) return;
+      const preset = getVoicePreset(seg.voicePresetId);
+      nextChapterPrep.prefetchMap.set(
+        nextSegIdx,
+        prepareTtsSegmentAudio(
+          seg.text,
+          preset,
+          ttsConfig,
+          ttsRateRef.current,
+          seg.speaker !== '旁白' || Boolean(seg.contextCue),
+          'low',
+          seg.contextCue,
+          seg.prevMood
+        ).catch(() => null)
+      );
+    };
+
     try {
       for (let i = 0; i < segments.length; i++) {
         if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
@@ -1464,6 +1548,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         if (scheduledRate !== ttsRateRef.current) {
           cancelPendingTtsSynthesis();
           prefetchMap.clear();
+          nextChapterHolder.current?.prefetchMap.clear();
           scheduledRate = ttsRateRef.current;
         }
 
@@ -1512,10 +1597,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           charRatio,
         });
 
-        // Pipeline: current segment high-priority + next 8 clauses pre-synthesized in FIFO background Worker
+        // Pipeline: current (+ first follow-up on start) high-priority + next 8 clauses (spilling into next chapter)
         schedulePrefetch(i, 'high');
+        if (i === 0) {
+          schedulePrefetch(i + 1, 'high');
+        }
         for (let ahead = 1; ahead <= 8; ahead++) {
-          schedulePrefetch(i + ahead, 'low');
+          if (i + ahead < segments.length) {
+            schedulePrefetch(i + ahead, 'low');
+          } else {
+            scheduleNextChapterPrefetch(i + ahead - segments.length);
+          }
         }
 
         const waitStart = import.meta.env.DEV ? performance.now() : 0;
@@ -1584,25 +1676,35 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (!ttsAbortRef.current && sessionId === ttsSessionIdRef.current) {
         if (options?.autoContinueNext && playChapterIdx + 1 < chapters.length) {
           const nextChapIdx = playChapterIdx + 1;
-          const nextText = chapters[nextChapIdx]?.plainText || '';
-          if (nextText) {
+          const preparedNext =
+            nextChapterHolder.current && nextChapterHolder.current.chapterIndex === nextChapIdx
+              ? nextChapterHolder.current
+              : null;
+          const nextSegs =
+            preparedNext?.segments ||
+            (() => {
+              const nextText = chapters[nextChapIdx]?.plainText || '';
+              return nextText
+                ? segmentChapterForMultiRole(
+                    nextText,
+                    charVoices,
+                    ttsPresetId,
+                    ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
+                  )
+                : [];
+            })();
+          if (nextSegs.length > 0) {
             goToChapter(nextChapIdx);
-            const nextSegs = segmentChapterForMultiRole(
-              nextText,
-              charVoices,
-              ttsPresetId,
-              ttsConfig.multiRoleEnabled !== false && charVoices.length > 1
-            );
-            if (nextSegs.length > 0) {
-              await runTtsSegments(nextSegs, {
-                chapterIndex: nextChapIdx,
-                startOffset: 0,
-                segmentCharRatios: computeSegmentCharRatios(nextSegs),
-                persistResume: true,
-                autoContinueNext: true,
-              });
-              return;
-            }
+            await runTtsSegments(nextSegs, {
+              chapterIndex: nextChapIdx,
+              startOffset: 0,
+              segmentCharRatios: computeSegmentCharRatios(nextSegs),
+              persistResume: true,
+              autoContinueNext: true,
+              initialPrefetchMap: preparedNext?.prefetchMap,
+              isAutoContinuation: true,
+            });
+            return;
           }
         }
         setTtsPlaying(false);

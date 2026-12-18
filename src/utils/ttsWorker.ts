@@ -196,7 +196,9 @@ self.onmessage = (ev: MessageEvent<WorkerInMessage>) => {
 
   if (msg.type === 'synthesize') {
     if (msg.priority === 'high') {
-      jobQueue.unshift(msg);
+      const firstLowIdx = jobQueue.findIndex((j) => j.priority !== 'high');
+      if (firstLowIdx === -1) jobQueue.push(msg);
+      else jobQueue.splice(firstLowIdx, 0, msg);
     } else {
       jobQueue.push(msg);
     }
