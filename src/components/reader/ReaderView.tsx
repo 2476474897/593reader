@@ -546,6 +546,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // TOC selected preview index (click selects, "前往" jumps & closes)
   const [tocSelectedIdx, setTocSelectedIdx] = useState<number>(book.currentChapterIndex || 0);
+  // Real-time progress within the current chapter (0..1) and bottom bar display mode
+  const [chapterProgress, setChapterProgress] = useState<number>(0);
+  const [progressBarMode, setProgressBarMode] = useState<'chapter' | 'book'>('chapter');
+  const [clockText, setClockText] = useState<string>(() =>
+    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  );
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClockText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Sliding continuous multi-chapter window [startIdx, endIdx] so scrolling UP seamlessly shows previous chapter's ending
   const [loadedRange, setLoadedRange] = useState<[number, number]>(() => {
@@ -794,25 +807,71 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setLoadedRange(([s, e]) => [s, Math.min(chapters.length - 1, e + 1)]);
     }
 
-    // 3. Track which chapter is currently in view
+    // 3. Track which chapter is currently in view and its intra-chapter scroll progress
     const sections = Array.from(el.querySelectorAll('[data-chapter-idx]')) as HTMLElement[];
     let visibleIdx = chapterIdx;
+    let visibleSec: HTMLElement | null = null;
     const probeY = el.scrollTop + 80;
     for (const sec of sections) {
       if (sec.offsetTop <= probeY) {
         visibleIdx = Number(sec.getAttribute('data-chapter-idx'));
+        visibleSec = sec;
       }
     }
+    if (!visibleSec) {
+      visibleSec = sections.find((s) => Number(s.getAttribute('data-chapter-idx')) === visibleIdx) || null;
+    }
+    let scrollFrac = chapterProgress;
+    if (visibleSec) {
+      const scrollable = visibleSec.offsetHeight - el.clientHeight;
+      scrollFrac = scrollable <= 0
+        ? 1
+        : Math.max(0, Math.min(1, (el.scrollTop - visibleSec.offsetTop) / scrollable));
+    }
+    const roundedChapProg = Math.round(scrollFrac * 1000) / 1000;
+    const isTtsTrackingThisChapter = ttsPlaying && activeTtsHighlight?.chapterIndex === visibleIdx;
+    if (!isTtsTrackingThisChapter) {
+      setChapterProgress((prev) => (Math.abs(prev - roundedChapProg) >= 0.002 ? roundedChapProg : prev));
+    }
+    const nextBookPct = Math.max(1, Math.round(((visibleIdx + scrollFrac) / chapters.length) * 100));
     if (visibleIdx !== chapterIdx && !Number.isNaN(visibleIdx)) {
       setChapterIdx(visibleIdx);
       setTocSelectedIdx(visibleIdx);
-      const pct = Math.max(1, Math.round(((visibleIdx + 1) / chapters.length) * 100));
       onUpdateBook(book.id, {
         currentChapterIndex: visibleIdx,
-        progress: pct,
-        status: pct >= 100 ? 'finished' : 'reading',
+        progress: nextBookPct,
+        status: nextBookPct >= 100 ? 'finished' : 'reading',
         lastReadAt: Date.now(),
       });
+    } else if (nextBookPct !== book.progress) {
+      onUpdateBook(book.id, {
+        progress: nextBookPct,
+        status: nextBookPct >= 100 ? 'finished' : 'reading',
+        lastReadAt: Date.now(),
+      });
+    }
+  };
+
+  const handleChapterScrub = (pct0to100: number) => {
+    const ratio = Math.max(0, Math.min(1, pct0to100 / 100));
+    setChapterProgress(Math.round(ratio * 1000) / 1000);
+    const el = contentRef.current;
+    if (el && readerSettings.readingMode !== 'vertical-rl') {
+      const sec = el.querySelector(`section[data-chapter-idx="${chapterIdx}"]`) as HTMLElement | null;
+      if (sec) {
+        const scrollable = Math.max(0, sec.offsetHeight - el.clientHeight);
+        el.scrollTop = Math.max(0, sec.offsetTop + scrollable * ratio);
+      }
+    }
+    if (chapters.length > 0) {
+      const nextBookPct = Math.max(1, Math.round(((chapterIdx + ratio) / chapters.length) * 100));
+      if (nextBookPct !== book.progress) {
+        onUpdateBook(book.id, {
+          progress: nextBookPct,
+          status: nextBookPct >= 100 ? 'finished' : 'reading',
+          lastReadAt: Date.now(),
+        });
+      }
     }
   };
 
@@ -820,6 +879,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const clamped = Math.max(0, Math.min(chapters.length - 1, nextIdx));
     setChapterIdx(clamped);
     setTocSelectedIdx(clamped);
+    setChapterProgress(0);
     setActiveFootnote(null);
     setSelectionInfo(null);
     playPageTurnSound(readerSettings.pageTurnSound || 'soft');
@@ -1364,6 +1424,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const prefetchMap = new Map<number, Promise<Blob | null>>();
     let scheduledRate = ttsRateRef.current;
+    let lastSavedBookPct = -1;
+    let lastSyncedChapIdx = -1;
 
     const schedulePrefetch = (idx: number, priority: 'high' | 'low') => {
       if (
@@ -1410,6 +1472,35 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           persistTtsResume(playChapterIdx, absSegIdx, seg.text);
         }
 
+        const charRatio = options?.segmentCharRatios?.[absSegIdx];
+        const segRatio = (absSegIdx + 1) / Math.max(1, totalChapterSegments);
+        const nextChapProg = Math.max(
+          0,
+          Math.min(1, typeof charRatio === 'number' ? Math.max(charRatio, segRatio) : segRatio)
+        );
+        const roundedChapProg = Math.round(nextChapProg * 1000) / 1000;
+        setChapterProgress(roundedChapProg);
+        if (lastSyncedChapIdx !== playChapterIdx) {
+          lastSyncedChapIdx = playChapterIdx;
+          setChapterIdx((prev) => (prev === playChapterIdx ? prev : playChapterIdx));
+          setTocSelectedIdx((prev) => (prev === playChapterIdx ? prev : playChapterIdx));
+        }
+        if (shouldPersist && chapters.length > 0) {
+          const nextBookPct = Math.max(
+            1,
+            Math.round(((playChapterIdx + roundedChapProg) / chapters.length) * 100)
+          );
+          if (nextBookPct !== lastSavedBookPct) {
+            lastSavedBookPct = nextBookPct;
+            onUpdateBook(book.id, {
+              currentChapterIndex: playChapterIdx,
+              progress: nextBookPct,
+              status: nextBookPct >= 100 ? 'finished' : 'reading',
+              lastReadAt: Date.now(),
+            });
+          }
+        }
+
         const preset = getVoicePreset(seg.voicePresetId);
         setCurrentSpeakerLabel(`${seg.speaker} · ${preset.label.split('·')[0].trim()}`);
         setCurrentMood(seg.mood || 'neutral');
@@ -1418,7 +1509,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           text: seg.text,
           segmentIndex: absSegIdx,
           totalSegments: totalChapterSegments,
-          charRatio: options?.segmentCharRatios?.[absSegIdx],
+          charRatio,
         });
 
         // Pipeline: current segment high-priority + next 8 clauses pre-synthesized in FIFO background Worker
@@ -1713,11 +1804,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (targetSegments.length === 0) return;
     if (startIdx < 0) startIdx = 0;
 
+    const charRatios = computeSegmentCharRatios(targetSegments);
+    const initChapProg = Math.max(
+      0,
+      Math.min(1, charRatios[startIdx] ?? (startIdx + 1) / Math.max(1, targetSegments.length))
+    );
+    const roundedInitProg = Math.round(initChapProg * 1000) / 1000;
+    setChapterProgress(roundedInitProg);
+    setChapterIdx((prev) => (prev === targetChapIdx ? prev : targetChapIdx));
+    setTocSelectedIdx((prev) => (prev === targetChapIdx ? prev : targetChapIdx));
+    if (chapters.length > 0) {
+      const nextBookPct = Math.max(
+        1,
+        Math.round(((targetChapIdx + roundedInitProg) / chapters.length) * 100)
+      );
+      onUpdateBook(book.id, {
+        currentChapterIndex: targetChapIdx,
+        progress: nextBookPct,
+        status: nextBookPct >= 100 ? 'finished' : 'reading',
+        lastReadAt: Date.now(),
+      });
+    }
+
     persistTtsResume(targetChapIdx, startIdx, targetSegments[startIdx]?.text);
     await runTtsSegments(targetSegments.slice(startIdx), {
       chapterIndex: targetChapIdx,
       startOffset: startIdx,
-      segmentCharRatios: computeSegmentCharRatios(targetSegments),
+      segmentCharRatios: charRatios,
       persistResume: true,
       autoContinueNext: true,
     });
@@ -3149,23 +3262,66 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 min-w-0 max-w-xs flex items-center gap-2">
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0, chapters.length - 1)}
-              value={chapterIdx}
-              onChange={(e) => goToChapter(Number(e.target.value))}
-              className="flex-1 min-w-[36px] accent-[#B14530]"
-            />
+          <div className="flex-1 min-w-0 max-w-sm flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setProgressBarMode((m) => (m === 'chapter' ? 'book' : 'chapter'))}
+              title={lang === 'zh' ? '点击切换本章进度 / 全书章节跳转' : 'Switch Chapter / Book progress'}
+              className="px-1.5 py-0.5 rounded border text-[10px] hover:bg-black/8 cursor-pointer shrink-0 whitespace-nowrap"
+              style={{ borderColor: theme.border, color: theme.text }}
+            >
+              {progressBarMode === 'chapter'
+                ? lang === 'zh'
+                  ? '本章'
+                  : 'Ch'
+                : lang === 'zh'
+                ? '全书'
+                : 'Book'}
+            </button>
+            {progressBarMode === 'chapter' ? (
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(chapterProgress * 100)}
+                onChange={(e) => handleChapterScrub(Number(e.target.value))}
+                className="flex-1 min-w-[36px] accent-[#B14530]"
+              />
+            ) : (
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, chapters.length)}
+                step={0.01}
+                value={Math.min(chapters.length, chapterIdx + chapterProgress)}
+                onChange={(e) =>
+                  goToChapter(Math.min(Math.max(0, chapters.length - 1), Math.floor(Number(e.target.value))))
+                }
+                className="flex-1 min-w-[36px] accent-[#B14530]"
+              />
+            )}
             <span className="tabular-nums whitespace-nowrap shrink-0">
-              {chapterIdx + 1}/{Math.max(1, chapters.length)} ({book.progress}%)
+              {(() => {
+                const chapterPct = Math.round(chapterProgress * 100);
+                const bookExactPct =
+                  chapters.length > 0
+                    ? Math.min(100, Math.max(0, ((chapterIdx + chapterProgress) / chapters.length) * 100))
+                    : 0;
+                return progressBarMode === 'chapter' ? (
+                  <>
+                    {chapterPct}% · {chapterIdx + 1}/{Math.max(1, chapters.length)}
+                    <span className="hidden sm:inline"> ({bookExactPct.toFixed(1)}%)</span>
+                  </>
+                ) : (
+                  <>
+                    {chapterIdx + 1}/{Math.max(1, chapters.length)} ({bookExactPct.toFixed(1)}%)
+                  </>
+                );
+              })()}
             </span>
           </div>
 
-          <div className="tabular-nums whitespace-nowrap shrink-0">
-            {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </div>
+          <div className="tabular-nums whitespace-nowrap shrink-0">{clockText}</div>
         </footer>
       )}
 
