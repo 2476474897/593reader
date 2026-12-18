@@ -1707,6 +1707,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             return;
           }
         }
+        stopAllTtsPlayback();
         setTtsPlaying(false);
         setTtsPaused(false);
         setCurrentSpeakerLabel('');
@@ -1717,6 +1718,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     } catch (err) {
       console.error('[TTS] playback loop error:', err);
       if (sessionId === ttsSessionIdRef.current) {
+        stopAllTtsPlayback();
         setTtsPlaying(false);
         setTtsPaused(false);
         setCurrentSpeakerLabel('');

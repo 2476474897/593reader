@@ -40,10 +40,30 @@ const docTypesBlock = `
 	</array>
 `;
 
+let changed = false;
 if (!plist.includes('CFBundleDocumentTypes')) {
   plist = plist.replace(/<\/dict>\s*<\/plist>\s*$/, `${docTypesBlock}</dict>\n</plist>\n`);
-  fs.writeFileSync(plistPath, plist, 'utf-8');
+  changed = true;
   console.log('Successfully patched CFBundleDocumentTypes into', plistPath);
 } else {
   console.log('CFBundleDocumentTypes already present in', plistPath);
+}
+
+const backgroundAudioBlock = `
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+`;
+
+if (!plist.includes('UIBackgroundModes')) {
+  plist = plist.replace(/<\/dict>\s*<\/plist>\s*$/, `${backgroundAudioBlock}</dict>\n</plist>\n`);
+  changed = true;
+  console.log('Successfully patched UIBackgroundModes (audio) into', plistPath);
+} else {
+  console.log('UIBackgroundModes already present in', plistPath);
+}
+
+if (changed) {
+  fs.writeFileSync(plistPath, plist, 'utf-8');
 }

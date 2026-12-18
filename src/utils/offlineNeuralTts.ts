@@ -1100,13 +1100,84 @@ const isIOSDevice =
   (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
-// Singleton Audio element + AudioContext + decoded AudioBuffer cache for low-latency playback
+// Singleton Audio element + AudioContext + bounded decoded AudioBuffer cache for low-latency playback
 let sharedAudio: HTMLAudioElement | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 let activeAudioCancel: (() => void) | null = null;
-const decodedAudioCache = new WeakMap<Blob, Promise<AudioBuffer>>();
+let iosKeepAliveAudio: HTMLAudioElement | null = null;
+let iosKeepAliveUrl: string | null = null;
+let iosAnchorIdleTimer: number | null = null;
+const decodedAudioCache = new Map<Blob, Promise<AudioBuffer>>();
+const MAX_DECODED_AUDIO_CACHE = isIOSDevice ? 14 : 32;
 const SILENT_WAV =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function getIosSilentLoopUrl(): string {
+  if (!iosKeepAliveUrl) {
+    const wavBuf = encodePcmToWavBuffer(new Float32Array(8000), 8000);
+    iosKeepAliveUrl = URL.createObjectURL(new Blob([wavBuf], { type: 'audio/wav' }));
+  }
+  return iosKeepAliveUrl;
+}
+
+/** Keeps iOS WKWebView AVAudioSession in active Playback mode so AudioContext plays even with the mute switch on and while locked */
+function startIosAudioSessionAnchor(): void {
+  if (!isIOSDevice) return;
+  if (iosAnchorIdleTimer !== null) {
+    window.clearTimeout(iosAnchorIdleTimer);
+    iosAnchorIdleTimer = null;
+  }
+  try {
+    if (!iosKeepAliveAudio) {
+      iosKeepAliveAudio = new Audio();
+      iosKeepAliveAudio.setAttribute('playsinline', 'true');
+      iosKeepAliveAudio.loop = true;
+      iosKeepAliveAudio.muted = false;
+      iosKeepAliveAudio.volume = 1;
+      iosKeepAliveAudio.src = getIosSilentLoopUrl();
+    }
+    if (iosKeepAliveAudio.paused) {
+      void iosKeepAliveAudio.play().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function stopIosAudioSessionAnchor(): void {
+  if (iosAnchorIdleTimer !== null) {
+    window.clearTimeout(iosAnchorIdleTimer);
+    iosAnchorIdleTimer = null;
+  }
+  if (iosKeepAliveAudio) {
+    try {
+      iosKeepAliveAudio.pause();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function scheduleIosAnchorIdleStop(): void {
+  if (!isIOSDevice) return;
+  if (iosAnchorIdleTimer !== null) {
+    window.clearTimeout(iosAnchorIdleTimer);
+  }
+  iosAnchorIdleTimer = window.setTimeout(() => {
+    iosAnchorIdleTimer = null;
+    stopIosAudioSessionAnchor();
+  }, 6000);
+}
+
+function setDecodedAudioCache(blob: Blob, promise: Promise<AudioBuffer>): void {
+  if (decodedAudioCache.has(blob)) {
+    decodedAudioCache.delete(blob);
+  } else if (decodedAudioCache.size >= MAX_DECODED_AUDIO_CACHE) {
+    const oldestKey = decodedAudioCache.keys().next().value;
+    if (oldestKey !== undefined) decodedAudioCache.delete(oldestKey);
+  }
+  decodedAudioCache.set(blob, promise);
+}
 
 function getOrCreateAudioContext(): AudioContext | null {
   try {
@@ -1123,7 +1194,12 @@ function getOrCreateAudioContext(): AudioContext | null {
 
 function decodeBlobWithContext(ctx: AudioContext, blob: Blob): Promise<AudioBuffer> {
   const existing = decodedAudioCache.get(blob);
-  if (existing) return existing;
+  if (existing) {
+    // Refresh insertion order for LRU behavior
+    decodedAudioCache.delete(blob);
+    decodedAudioCache.set(blob, existing);
+    return existing;
+  }
   const p = blob
     .arrayBuffer()
     .then((buf) => ctx.decodeAudioData(buf.slice(0)))
@@ -1131,13 +1207,13 @@ function decodeBlobWithContext(ctx: AudioContext, blob: Blob): Promise<AudioBuff
       decodedAudioCache.delete(blob);
       throw err;
     });
-  decodedAudioCache.set(blob, p);
+  setDecodedAudioCache(blob, p);
   return p;
 }
 
 export function predecodeTtsBlob(blob: Blob | null): void {
-  if (isIOSDevice || !blob || blob.size <= 44) return;
-  if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
+  if (!blob || blob.size <= 44) return;
+  if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
     void decodeBlobWithContext(sharedAudioCtx, blob).catch(() => {});
   }
 }
@@ -1157,10 +1233,22 @@ export function unlockAudioOnUserGesture(): void {
   } catch {
     // ignore
   }
+  if (isIOSDevice) {
+    startIosAudioSessionAnchor();
+  }
   try {
     const ctx = getOrCreateAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
+    if (ctx) {
+      const stateStr = ctx.state as string;
+      if (stateStr === 'suspended' || stateStr === 'interrupted') {
+        void ctx.resume().catch(() => {});
+      }
+      // Play a 1-sample silent buffer directly inside user gesture so iOS WKWebView unlocks WebAudio immediately
+      const emptyBuf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = emptyBuf;
+      src.connect(ctx.destination);
+      src.start(0);
     }
   } catch {
     // ignore
@@ -1168,6 +1256,7 @@ export function unlockAudioOnUserGesture(): void {
 }
 
 export function stopSharedAudio(): void {
+  stopIosAudioSessionAnchor();
   if (activeAudioCancel) {
     const cancel = activeAudioCancel;
     activeAudioCancel = null;
@@ -1193,13 +1282,16 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
     activeAudioCancel = null;
     prevCancel();
   }
+  if (isIOSDevice) {
+    startIosAudioSessionAnchor();
+  }
 
   return new Promise((resolve) => {
     let settled = false;
     let cancelled = false;
     let blobUrl: string | null = null;
     let ctxSource: AudioBufferSourceNode | null = null;
-    let activeEngine: 'html_audio' | 'audio_context' = isIOSDevice ? 'html_audio' : 'audio_context';
+    let activeEngine: 'html_audio' | 'audio_context' = 'audio_context';
     let wavSec = Number(((blob.size - 44) / 2 / 16000).toFixed(3));
     const playStartAt = performance.now();
 
@@ -1214,6 +1306,9 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (isIOSDevice && !cancelled) {
+        scheduleIosAnchorIdleStop();
+      }
       const playMs = Math.round(performance.now() - playStartAt);
       const overheadMs = Math.max(0, playMs - Math.round(wavSec * 1000));
       emitTelemetry('audio_play_end', {
@@ -1282,7 +1377,8 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
     const playViaAudioContext = async (): Promise<boolean> => {
       const ctx = getOrCreateAudioContext();
       if (!ctx) return false;
-      if (ctx.state === 'suspended') {
+      const stateStr = ctx.state as string;
+      if (stateStr === 'suspended' || stateStr === 'interrupted') {
         await ctx.resume().catch(() => {});
       }
       if (ctx.state !== 'running' || cancelled || settled) return false;
@@ -1328,31 +1424,26 @@ export function playBlobWithSharedAudio(blob: Blob): Promise<void> {
       });
     };
 
-    if (!isIOSDevice) {
-      emitTelemetry('audio_play_start', { engine: 'audio_context', blobBytes: blob.size });
-      void playViaAudioContext()
-        .then((started) => {
-          if (!started && !cancelled && !settled) {
-            emitTelemetry('audio_play_fallback', {
-              engine: 'html_audio',
-              blobBytes: blob.size,
-              error: 'AudioContext unavailable or suspended',
-            });
-            playViaHtmlAudio();
-          }
-        })
-        .catch((ctxErr: any) => {
-          if (cancelled || settled) return;
+    emitTelemetry('audio_play_start', { engine: 'audio_context', blobBytes: blob.size });
+    void playViaAudioContext()
+      .then((started) => {
+        if (!started && !cancelled && !settled) {
           emitTelemetry('audio_play_fallback', {
             engine: 'html_audio',
             blobBytes: blob.size,
-            error: ctxErr?.message || String(ctxErr || 'AudioContext decode error'),
+            error: 'AudioContext unavailable or suspended',
           });
           playViaHtmlAudio();
+        }
+      })
+      .catch((ctxErr: any) => {
+        if (cancelled || settled) return;
+        emitTelemetry('audio_play_fallback', {
+          engine: 'html_audio',
+          blobBytes: blob.size,
+          error: ctxErr?.message || String(ctxErr || 'AudioContext decode error'),
         });
-    } else {
-      emitTelemetry('audio_play_start', { engine: 'html_audio', blobBytes: blob.size });
-      playViaHtmlAudio();
-    }
+        playViaHtmlAudio();
+      });
   });
 }
