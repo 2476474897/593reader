@@ -90,7 +90,7 @@ async function processQueue() {
       const effectiveSpeed = Math.max(0.4, Math.min(2.0, job.rateMultiplier));
       const baseLength = 1.2;
       const baseNoise = Math.min(0.76, 0.7 * (job.expressiveness ?? 1.0));
-      const baseNoiseW = 0.85;
+      const baseNoiseW = 0.9;
 
       const sentences = splitSentences(job.text);
       const pcmChunks: Float32Array[] = [];
@@ -98,7 +98,7 @@ async function processQueue() {
 
       for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
         const sent = sentences[sIdx];
-        if (cancelledIds.has(job.id)) break;
+        if (sIdx > 0 && cancelledIds.has(job.id)) break;
         const cueForSent = job.isDialogue || sIdx === 0 ? job.contextCue : undefined;
         const prosody = analyzeSentenceProsody(sent, job.isDialogue, cueForSent, runningMood);
         if (prosody.mood !== 'neutral') runningMood = prosody.mood;
@@ -109,7 +109,7 @@ async function processQueue() {
         const sentPitch = job.pitchRatio * prosody.pitchScale;
         const lengthScale = (baseLength / (effectiveSpeed * prosody.speedScale)) * sentPitch;
         const noiseScale = Math.max(0.58, Math.min(0.92, baseNoise + prosody.noiseBoost));
-        const noiseScaleW = Math.max(0.72, Math.min(1.06, baseNoiseW + prosody.noiseWBoost));
+        const noiseScaleW = Math.max(0.72, Math.min(1.12, baseNoiseW + prosody.noiseWBoost));
 
         const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
         const feeds: Record<string, ort.Tensor> = {
@@ -126,18 +126,23 @@ async function processQueue() {
         pcmChunks.push(
           postProcessSentencePcm(rawPcm, sampleRate, sentPitch, job.dspProfile || 'none', prosody)
         );
-        const isCommaEnd = /[，、；：,;:]\s*$/.test(sent.trim());
+        const cleanTrimmedSent = sent.trim();
+        const isCommaEnd = /[，、；：,;:]\s*$/.test(cleanTrimmedSent);
+        const isExpressiveEnd = /[！？…!?]\s*$/.test(cleanTrimmedSent);
         const tailPauseSec =
           sIdx === sentences.length - 1
             ? isCommaEnd
-              ? 0.05
-              : Math.min(0.095, prosody.pauseSec)
-            : Math.min(0.18, prosody.pauseSec);
+              ? 0.045
+              : isExpressiveEnd
+              ? Math.min(0.2, Math.max(0.14, prosody.pauseSec))
+              : Math.min(0.14, Math.max(0.1, prosody.pauseSec * 0.75))
+            : Math.min(0.2, prosody.pauseSec);
         pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
       }
 
-      if (cancelledIds.has(job.id)) {
-        cancelledIds.delete(job.id);
+      const wasCancelled = cancelledIds.has(job.id);
+      cancelledIds.delete(job.id);
+      if (wasCancelled && pcmChunks.length === 0) {
         (self as any).postMessage({ type: 'result', id: job.id, cancelled: true });
         continue;
       }

@@ -1191,11 +1191,13 @@ export interface TtsSegment {
 }
 
 const SPEECH_ATTRIB_VERBS_RE =
-  /(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|诧异道|愕然道|语重心长道|疑惑道|激动道|无奈道|平静道|严肃道|认真道|幽幽道|迟疑道|脱口道|轻声道|低声道|沉声道|大声道|小声道|冷声道|柔声道|朗声道|厉声道|开口|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|道|说|问|喊|叫|叹|哼|骂|回|答)/;
+  /(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|冷笑道|微笑道|开口道|点头道|摇头道|哼道|骂道|哭道|解释道|嘱咐道|叮嘱道|吩咐道|提醒道|感叹道|反问道|追问道|喃喃道|嘀咕道|嘟囔道|插嘴道|补充道|回应道|调侃道|吐槽道|打趣道|安慰道|劝道|惊道|喜道|奇道|疑道|怒喝道|低喝道|轻笑道|苦笑道|大笑道|缓缓道|淡淡道|诧异道|愕然道|语重心长道|疑惑道|激动道|无奈道|平静道|严肃道|认真道|幽幽道|迟疑道|脱口道|轻声道|低声道|沉声道|大声道|小声道|冷声道|柔声道|朗声道|厉声道|赞扬道|夸赞道|称赞道|大声喊道|高声喊道|开口|解释|提醒|反问|追问|嘀咕|嘟囔|喃喃|感叹|回应|补充|插嘴|道|说|问|喊|叫|叹|哼|骂|回|答)/;
 
-const LISTENER_PREFIX_RE = /(?:看着|望着|盯着|瞧着|瞪着|对着|向着|朝着|拉着|扶着|拍着|拦着|放入|塞进|塞入|塞给|摸着|摸了摸|拍了拍|看到|看见|对|向|朝|给|和|跟|与|冲|替|帮|同|将|把|、|及)$/;
+const LISTENER_PREFIX_RE = /(?:走到|来到|跑向|走向|看向|望向|转向|面向|回到|靠近|挨着|站在|坐在|看着|望着|盯着|瞧着|瞪着|对着|向着|朝着|拉着|扶着|拍着|拦着|放入|塞进|塞入|塞给|摸着|摸了摸|拍了拍|看到|看见|对|向|朝|给|和|跟|与|冲|替|帮|同|将|把|、|及)$/;
 
 const POSSESSIVE_PART_RE = /^的(?:手|头|额头|肩|肩膀|脸|背|胸|腰|腿|脚|手腕|衣|衣服|白大褂|衣袖|衣角|袖子|胳膊|眼睛|眼眶|目光|神色|脸色|表情|声音|话|名字|事|身边|面前|身后|身旁|方向)/;
+
+const SPATIAL_TARGET_RE = /^的?(?:身边|身旁|面前|身后|身前|眼前|耳边|耳畔|跟前|旁边|对面)/;
 
 // Pure sound effects inside quotation marks (excludes human interjections like 啊/哈/哼/嗯/哦/喂/哎)
 const SOUND_EFFECT_QUOTE_RE =
@@ -1229,7 +1231,8 @@ function findAllSpeakersInNarration(
   const hits: Hit[] = [];
   for (const ch of sortedChars) {
     const terms: Array<{ term: string; isFull: boolean }> = [{ term: ch.name, isFull: true }];
-    if (ch.name.length === 3) {
+    // Never derive 2-char generic title aliases like "师傅" from "胖师傅" or "婆婆" from "余婆婆"
+    if (ch.name.length === 3 && !TITLE_ANCHOR_RE.test(ch.name)) {
       terms.push({ term: ch.name.slice(1), isFull: false });
     }
     for (const { term, isFull } of terms) {
@@ -1240,7 +1243,7 @@ function findAllSpeakersInNarration(
         const endIdx = idx + term.length;
         const before = clean.slice(Math.max(0, idx - 6), idx);
         const after = clean.slice(endIdx, Math.min(clean.length, endIdx + 44));
-        const isPossessiveTarget = POSSESSIVE_PART_RE.test(after);
+        const isPossessiveTarget = POSSESSIVE_PART_RE.test(after) || SPATIAL_TARGET_RE.test(after);
         const hasColon = !isPossessiveTarget && /^[^。！？\n]{0,34}[：:]\s*$/.test(after);
         const hasSpeechVerb =
           !isPossessiveTarget &&
@@ -1310,9 +1313,14 @@ function findAddressedNamesInQuote(
   if (!q) return addressed;
 
   const surnameCount = new Map<string, number>();
+  const lastCharCount = new Map<string, number>();
   for (const ch of namedChars) {
     const s = ch.name[0];
     surnameCount.set(s, (surnameCount.get(s) || 0) + 1);
+    if (ch.name.length >= 3 && !TITLE_ANCHOR_RE.test(ch.name)) {
+      const lc = ch.name[ch.name.length - 1];
+      lastCharCount.set(lc, (lastCharCount.get(lc) || 0) + 1);
+    }
   }
   const pairNames = new Set(dialoguePair.map((c) => c.name));
 
@@ -1334,7 +1342,7 @@ function findAddressedNamesInQuote(
       }
     }
 
-    if (ch.name.length >= 3) {
+    if (ch.name.length >= 3 && !TITLE_ANCHOR_RE.test(ch.name)) {
       const given = ch.name.slice(1);
       const gEsc = escapeRegExp(given);
       if (new RegExp(`(?:^|[，、！？\\s])${gEsc}(?=[，。！？、；\\s你您])`).test(q)) {
@@ -1344,8 +1352,13 @@ function findAddressedNamesInQuote(
 
       const c2 = ch.name[ch.name.length - 1];
       const c2Esc = escapeRegExp(c2);
+      const canUseSingleCharBrother = (lastCharCount.get(c2) || 0) === 1 || pairNames.has(ch.name);
       const nickRe = new RegExp(
-        `(?:^|[，、！？\\s你这那])${c2Esc}${c2Esc}(?:哥|姐)|(?:^|[，、！？\\s])阿${c2Esc}(?=[，。！？、；\\s你您]|$)|(?:^|[，、！？\\s])小${c2Esc}(?:哥|姐)?(?=[，。！？、；\\s你您]|$)|(?:^|[，、！？\\s])${c2Esc}子哥(?=[，。！？、；\\s你您]|$)`
+        `(?:^|[，、！？\\s你这那])${c2Esc}${c2Esc}(?:哥|姐)|(?:^|[，、！？\\s])阿${c2Esc}(?=[，。！？、；\\s你您]|$)|(?:^|[，、！？\\s])小${c2Esc}(?:哥|姐)?(?=[，。！？、；\\s你您]|$)|(?:^|[，、！？\\s])${c2Esc}子哥(?=[，。！？、；\\s你您]|$)${
+          canUseSingleCharBrother
+            ? `|(?:^|[，、！？\\s你这那])${c2Esc}(?:哥|姐)(?=[，。！？、；\\s你您啊呀呢吧的]|$)`
+            : ''
+        }`
       );
       if (nickRe.test(q)) {
         addressed.add(ch.name);
@@ -1356,8 +1369,8 @@ function findAddressedNamesInQuote(
   return addressed;
 }
 
-/** Split overly long narration or dialogue into <= maxChars chunks so first-audio & streaming stay ahead of playback */
-function splitLongSegmentText(text: string, maxChars = 26): string[] {
+/** Split overly long narration or dialogue into <= maxChars chunks so VITS preserves whole-sentence prosody */
+function splitLongSegmentText(text: string, maxChars = 48): string[] {
   const clean = text.trim();
   if (!clean) return [];
   if (clean.length <= maxChars) return [clean];
@@ -1413,9 +1426,9 @@ function splitLongSegmentText(text: string, maxChars = 26): string[] {
     for (const item of out) {
       if (
         mergedOut.length > 0 &&
-        item.length < 6 &&
+        item.length < 10 &&
         !/[！？…!?]$/.test(mergedOut[mergedOut.length - 1]) &&
-        mergedOut[mergedOut.length - 1].length + item.length <= 32
+        mergedOut[mergedOut.length - 1].length + item.length <= 54
       ) {
         mergedOut[mergedOut.length - 1] += item;
       } else {
@@ -1425,6 +1438,40 @@ function splitLongSegmentText(text: string, maxChars = 26): string[] {
     return mergedOut;
   }
   return out;
+}
+
+const TECH_HEADER_RE = /^(?:chapter|section|part|ch)\s*\d+(?:\s*[-_.]\s*\d+)?$/i;
+const INLINE_SCARE_QUOTE_SPLIT_RE = /(“[^”]+”|"[^"]+"|「[^」]+」)/g;
+const INLINE_SCARE_IS_QUOTE_RE = /^[“"「]/;
+const INLINE_SCARE_POST_ATTRIB_RE =
+  /^[，、\s]*[\u4e00-\u9fff·•]{1,5}?(?:说道|笑道|问道|答道|喊道|叫道|叹道|怒道|冷道|喝道|忙道|急道|回道|接道|开口|嘀咕|喃喃|解释|提醒|反问|追问|道|说|问|喊|叫|叹)(?=[，。！？：:\s]|$)/;
+
+/** Merge short inline narrative scare-quotes ("计算机机时", "文物", "照妖镜") back into seamless narration prose */
+function mergeInlineScareQuotes(para: string): string {
+  if (!/[“"「]/.test(para)) return para;
+  const parts = para.split(INLINE_SCARE_QUOTE_SPLIT_RE);
+  if (parts.length <= 1) return para;
+
+  let changed = false;
+  const out = [...parts];
+  for (let i = 0; i < out.length; i++) {
+    const part = out[i];
+    if (!part || !INLINE_SCARE_IS_QUOTE_RE.test(part)) continue;
+    const cleanQuote = part.replace(/^[“"「]|[”"」]$/g, '');
+    if (cleanQuote.length < 1 || cleanQuote.length > 12) continue;
+    if (/[。！？…!?]/.test(cleanQuote)) continue;
+
+    const prev = out.slice(0, i).join('').trim();
+    const next = out.slice(i + 1).join('').trim();
+    if (!prev && !next) continue;
+    if (!prev || /[：:。！？…!?]$/.test(prev)) continue;
+    if (new RegExp(`${SPEECH_ATTRIB_VERBS_RE.source}[：:，]?$`).test(prev)) continue;
+    if (next && INLINE_SCARE_POST_ATTRIB_RE.test(next)) continue;
+
+    out[i] = cleanQuote;
+    changed = true;
+  }
+  return changed ? out.join('') : para;
 }
 
 /** Splits chapter text into Narrator vs Character Dialogue segments for Multi-Role playback */
@@ -1437,7 +1484,7 @@ export function segmentChapterForMultiRole(
   const paragraphs = plainText
     .split(/\n+/)
     .map((p) => p.trim())
-    .filter((p) => p.length > 0);
+    .filter((p) => p.length > 0 && !TECH_HEADER_RE.test(p));
 
   const narratorPreset =
     characterVoices.find((c) => c.roleType === 'narrator')?.voicePresetId || defaultVoiceId || 'narrator_warm';
@@ -1465,10 +1512,11 @@ export function segmentChapterForMultiRole(
 
   if (!multiRoleEnabled || namedChars.length === 0) {
     const simpleSegments: TtsSegment[] = [];
-    for (const p of paragraphs) {
+    for (const rawPara of paragraphs) {
+      const p = mergeInlineScareQuotes(rawPara);
       const hasQuote = /[“"「]/.test(p);
       const cue = hasQuote && pendingLeadInText ? pendingLeadInText : undefined;
-      for (const piece of splitLongSegmentText(p, 26)) {
+      for (const piece of splitLongSegmentText(p, 48)) {
         const { mood, prevMood: segPrevMood } = advanceMood(piece, hasQuote, cue);
         simpleSegments.push({
           text: piece,
@@ -1514,9 +1562,26 @@ export function segmentChapterForMultiRole(
     excludedNames: Set<string>,
     avoidSpeaker?: BookCharacterVoice | null
   ): BookCharacterVoice | null => {
+    // 1) When an opening quote directly addresses someone ("彬哥，..."), check near companion narration ("谭文彬与林书友...") first
+    if (excludedNames.size > 0) {
+      const nearLimit = Math.min(paragraphs.length, fromParaIdx + 7);
+      for (let k = fromParaIdx + 1; k < nearLimit; k++) {
+        const p = mergeInlineScareQuotes(paragraphs[k]);
+        if (/[“"「]/.test(p)) continue;
+        const mentioned = findAllSpeakersInNarration(p, namedChars, false);
+        const mentionsExcluded = mentioned.some((c) => excludedNames.has(c.name));
+        if (mentionsExcluded) {
+          const companion = mentioned.find(
+            (c) => !excludedNames.has(c.name) && (!avoidSpeaker || c.name !== avoidSpeaker.name)
+          );
+          if (companion) return companion;
+        }
+      }
+    }
+
     const limit = Math.min(paragraphs.length, fromParaIdx + 16);
     for (let k = fromParaIdx + 1; k < limit; k++) {
-      const p = paragraphs[k];
+      const p = mergeInlineScareQuotes(paragraphs[k]);
       const pParts = p.split(QUOTE_SPLIT_RE).filter((s) => s.trim());
       for (let pi = 0; pi < pParts.length; pi++) {
         const part = pParts[pi];
@@ -1541,7 +1606,7 @@ export function segmentChapterForMultiRole(
   };
 
   for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
-    const para = paragraphs[pIdx];
+    const para = mergeInlineScareQuotes(paragraphs[pIdx]);
 
     // Handle multi-paragraph open quotation continuation
     if (openQuoteSpeaker) {
@@ -1559,7 +1624,7 @@ export function segmentChapterForMultiRole(
           openQuoteSpeaker = null;
           openQuoteSpanCount = 0;
           if (spokenBeforeClose) {
-            for (const piece of splitLongSegmentText(spokenBeforeClose, 26)) {
+            for (const piece of splitLongSegmentText(spokenBeforeClose, 48)) {
               const { mood, prevMood: segPrevMood } = advanceMood(piece, true);
               segments.push({
                 text: piece,
@@ -1581,7 +1646,7 @@ export function segmentChapterForMultiRole(
               lastSpeaker = matchedRest;
             }
           }
-          for (const piece of splitLongSegmentText(restAfterClose, 26)) {
+          for (const piece of splitLongSegmentText(restAfterClose, 48)) {
             const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
             segments.push({
               text: piece,
@@ -1594,7 +1659,7 @@ export function segmentChapterForMultiRole(
           continue;
         } else {
           // Entire paragraph is still inside open quote
-          for (const piece of splitLongSegmentText(para, 26)) {
+          for (const piece of splitLongSegmentText(para, 48)) {
             const { mood, prevMood: segPrevMood } = advanceMood(piece, true);
             segments.push({
               text: piece,
@@ -1637,7 +1702,7 @@ export function segmentChapterForMultiRole(
         }
       }
       pendingLeadInText = endsWithLeadIn ? para.slice(-80) : '';
-      for (const piece of splitLongSegmentText(para, 26)) {
+      for (const piece of splitLongSegmentText(para, 48)) {
         const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
         segments.push({
           text: piece,
@@ -1683,7 +1748,7 @@ export function segmentChapterForMultiRole(
           continue;
         }
 
-        for (const piece of splitLongSegmentText(part, 26)) {
+        for (const piece of splitLongSegmentText(part, 48)) {
           const { mood, prevMood: segPrevMood } = advanceMood(piece, false);
           segments.push({
             text: piece,
@@ -1706,7 +1771,7 @@ export function segmentChapterForMultiRole(
           const rawCue = [prevPart || pendingLeadInText, nextPart].filter(Boolean).join(' ').trim();
           const contextCue = rawCue ? rawCue.slice(-80) : undefined;
           pendingLeadInText = '';
-          for (const piece of splitLongSegmentText(cleanQuote, 26)) {
+          for (const piece of splitLongSegmentText(cleanQuote, 48)) {
             const { mood, prevMood: segPrevMood } = advanceMood(piece, false, contextCue);
             segments.push({
               text: piece,
@@ -1775,8 +1840,15 @@ export function segmentChapterForMultiRole(
         const contextCue = rawCue ? rawCue.slice(-80) : undefined;
         pendingLeadInText = '';
 
-        const quotePieces = splitLongSegmentText(cleanQuote, 26);
+        const quotePieces = splitLongSegmentText(cleanQuote, 48);
         if (sp) {
+          if (addressedNames.size === 1) {
+            const [onlyAddr] = Array.from(addressedNames);
+            const addrChar = charByName.get(onlyAddr);
+            if (addrChar && addrChar.name !== sp.name) {
+              pushToPair(addrChar);
+            }
+          }
           lastSpeaker = sp;
           lastQuoteSpeaker = sp;
           pushToPair(sp);

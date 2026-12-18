@@ -209,6 +209,7 @@ const TTS_AUDIO_CACHE_STORE = 'clips';
 const MAX_MEM_AUDIO_CACHE = 80;
 const MAX_IDB_AUDIO_CACHE = 400;
 const memoryAudioCache = new Map<string, Blob>();
+const inFlightSynthesis = new Map<string, Promise<Blob>>();
 let ttsCacheDbPromise: Promise<IDBDatabase> | null = null;
 
 function openTtsCacheDb(): Promise<IDBDatabase> {
@@ -842,7 +843,7 @@ export async function synthesizeOfflineNeuralWav(params: {
     params.prevMood
   );
   const cacheKey = [
-    'v4',
+    'v5',
     normalizedModelId,
     params.speakerId ?? 0,
     params.pitchRatio.toFixed(3),
@@ -882,181 +883,216 @@ export async function synthesizeOfflineNeuralWav(params: {
     return idbHit;
   }
 
-  // Primary Path: Offload Fanchen-187 inference completely to background Web Worker (0ms UI block!)
-  if (normalizedModelId === 'vits-zh-hf-fanchen-C' && canUseTtsWorker()) {
-    try {
-      const workerBlob = await runInTtsWorker({
-        text: cleanInput,
-        speakerId: params.speakerId ?? 60,
-        rateMultiplier: effectiveSpeed,
-        pitchRatio: params.pitchRatio,
-        expressiveness: params.expressiveness ?? 1.0,
-        dspProfile: params.dspProfile || 'none',
-        isDialogue: Boolean(params.isDialogue),
-        contextCue: params.contextCue,
-        prevMood: params.prevMood,
+  const existingInFlight = inFlightSynthesis.get(cacheKey);
+  if (existingInFlight) {
+    const reused = await existingInFlight.catch(() => null);
+    if (reused && reused.size > 44) {
+      emitTelemetry('synth_cache_hit', {
+        layer: 'inflight',
+        chars: cleanInput.length,
+        ms: Math.round(performance.now() - cacheLookupStart),
+        blobBytes: reused.size,
         priority: params.priority || 'high',
       });
-      if (workerBlob && workerBlob.size > 44) {
-        setMemCachedAudio(cacheKey, workerBlob);
-        void setIdbCachedAudio(cacheKey, workerBlob);
-        predecodeTtsBlob(workerBlob);
-        return workerBlob;
-      }
-      if (workerBlob === null) {
-        // Cancelled by a newer high-priority request
-        return new Blob([], { type: 'audio/wav' });
-      }
-    } catch {
-      // Fall through cleanly to main-thread inference if worker fails
+      predecodeTtsBlob(reused);
+      return reused;
     }
   }
 
-  // Main-thread fallback (Electron file:// or Huayan/custom model) with yield between sentences
-  const mainStartAt = performance.now();
-  emitTelemetry('synth_main_start', {
-    modelId: normalizedModelId,
-    chars: cleanInput.length,
-    priority: params.priority || 'high',
-  });
-  const myEpoch = synthesisEpoch;
-  const { kind, config, session } = await getOrLoadNeuralSession(normalizedModelId);
-  const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
-  const sentences = splitSentences(cleanInput);
-  const pcmChunks: Float32Array[] = [];
-  let runningMood: SentenceMood = params.prevMood || 'neutral';
-
-  if (kind === 'fanchen') {
-    const sid = params.speakerId ?? 60;
-    const baseLength = 1.2;
-    const baseNoise = Math.min(0.76, 0.7 * (params.expressiveness ?? 1.0));
-    const baseNoiseW = 0.85;
-
-    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
-      const sent = sentences[sIdx];
-      if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
-        return new Blob([], { type: 'audio/wav' });
+  const synthPromise = (async (): Promise<Blob> => {
+    // Primary Path: Offload Fanchen-187 inference completely to background Web Worker (0ms UI block!)
+    if (normalizedModelId === 'vits-zh-hf-fanchen-C' && canUseTtsWorker()) {
+      try {
+        const workerBlob = await runInTtsWorker({
+          text: cleanInput,
+          speakerId: params.speakerId ?? 60,
+          rateMultiplier: effectiveSpeed,
+          pitchRatio: params.pitchRatio,
+          expressiveness: params.expressiveness ?? 1.0,
+          dspProfile: params.dspProfile || 'none',
+          isDialogue: Boolean(params.isDialogue),
+          contextCue: params.contextCue,
+          prevMood: params.prevMood,
+          priority: params.priority || 'high',
+        });
+        if (workerBlob && workerBlob.size > 44) {
+          setMemCachedAudio(cacheKey, workerBlob);
+          void setIdbCachedAudio(cacheKey, workerBlob);
+          predecodeTtsBlob(workerBlob);
+          return workerBlob;
+        }
+        if (workerBlob === null) {
+          // Cancelled by a newer high-priority request
+          return new Blob([], { type: 'audio/wav' });
+        }
+      } catch {
+        // Fall through cleanly to main-thread inference if worker fails
       }
-      const cueForSent = params.isDialogue || sIdx === 0 ? params.contextCue : undefined;
-      const prosody = analyzeSentenceProsody(sent, params.isDialogue, cueForSent, runningMood);
-      if (prosody.mood !== 'neutral') runningMood = prosody.mood;
-
-      const tokenIds = phonemizeFanchenBopomofo(sent, prosody.punctuationHint);
-      if (tokenIds.length === 0) continue;
-
-      const sentPitch = params.pitchRatio * prosody.pitchScale;
-      const lengthScale = (baseLength / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-      const noiseScale = Math.max(0.58, Math.min(0.92, baseNoise + prosody.noiseBoost));
-      const noiseScaleW = Math.max(0.72, Math.min(1.06, baseNoiseW + prosody.noiseWBoost));
-
-      const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
-      const feeds: Record<string, ort.Tensor> = {
-        x: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
-        x_length: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
-        noise_scale: new ort.Tensor('float32', new Float32Array([noiseScale]), [1]),
-        length_scale: new ort.Tensor('float32', new Float32Array([lengthScale]), [1]),
-        noise_scale_w: new ort.Tensor('float32', new Float32Array([noiseScaleW]), [1]),
-        sid: new ort.Tensor('int64', BigInt64Array.from([BigInt(sid)]), [1]),
-      };
-
-      const out = await enqueueInference(() => session.run(feeds));
-      const rawPcm = out.y.data as Float32Array;
-      pcmChunks.push(
-        postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
-      );
-      const isCommaEnd = /[，、；：,;:]\s*$/.test(sent.trim());
-      const tailPauseSec =
-        sIdx === sentences.length - 1
-          ? isCommaEnd
-            ? 0.05
-            : Math.min(0.095, prosody.pauseSec)
-          : Math.min(0.18, prosody.pauseSec);
-      pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
-      await new Promise((r) => window.setTimeout(r, 0));
     }
-  } else {
-    const espeakVoice: string = config.espeak?.voice || 'cmn';
-    const baseNoiseCfg: number = config.inference?.noise_scale ?? 0.667;
-    const baseLengthCfg: number = (config.inference?.length_scale ?? 1.0) * 1.14;
-    const baseNoiseWCfg: number = config.inference?.noise_w ?? 0.8;
-    const isPinyinModel = config.phoneme_type === 'pinyin';
 
-    const baseNoise = isPinyinModel
-      ? Math.min(0.68, baseNoiseCfg * (params.expressiveness ?? 1.0))
-      : Math.min(0.7, baseNoiseCfg * (params.expressiveness ?? 1.02));
-    const baseNoiseW = isPinyinModel ? Math.min(0.55, baseNoiseWCfg * 0.95) : Math.min(0.8, baseNoiseWCfg * 0.96);
+    // Main-thread fallback (Electron file:// or Huayan/custom model) with yield between sentences
+    const mainStartAt = performance.now();
+    emitTelemetry('synth_main_start', {
+      modelId: normalizedModelId,
+      chars: cleanInput.length,
+      priority: params.priority || 'high',
+    });
+    const myEpoch = synthesisEpoch;
+    const { kind, config, session } = await getOrLoadNeuralSession(normalizedModelId);
+    const sampleRate: number = config.audio?.sample_rate || (kind === 'fanchen' ? 16000 : 22050);
+    const sentences = splitSentences(cleanInput);
+    const pcmChunks: Float32Array[] = [];
+    let runningMood: SentenceMood = params.prevMood || 'neutral';
 
-    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
-      const sent = sentences[sIdx];
-      if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
-        return new Blob([], { type: 'audio/wav' });
+    if (kind === 'fanchen') {
+      const sid = params.speakerId ?? 60;
+      const baseLength = 1.2;
+      const baseNoise = Math.min(0.76, 0.7 * (params.expressiveness ?? 1.0));
+      const baseNoiseW = 0.9;
+
+      for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+        const sent = sentences[sIdx];
+        if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
+          return new Blob([], { type: 'audio/wav' });
+        }
+        const cueForSent = params.isDialogue || sIdx === 0 ? params.contextCue : undefined;
+        const prosody = analyzeSentenceProsody(sent, params.isDialogue, cueForSent, runningMood);
+        if (prosody.mood !== 'neutral') runningMood = prosody.mood;
+
+        const tokenIds = phonemizeFanchenBopomofo(sent, prosody.punctuationHint);
+        if (tokenIds.length === 0) continue;
+
+        const sentPitch = params.pitchRatio * prosody.pitchScale;
+        const lengthScale = (baseLength / (effectiveSpeed * prosody.speedScale)) * sentPitch;
+        const noiseScale = Math.max(0.58, Math.min(0.92, baseNoise + prosody.noiseBoost));
+        const noiseScaleW = Math.max(0.72, Math.min(1.12, baseNoiseW + prosody.noiseWBoost));
+
+        const bigIds = BigInt64Array.from(tokenIds.map((n) => BigInt(n)));
+        const feeds: Record<string, ort.Tensor> = {
+          x: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
+          x_length: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
+          noise_scale: new ort.Tensor('float32', new Float32Array([noiseScale]), [1]),
+          length_scale: new ort.Tensor('float32', new Float32Array([lengthScale]), [1]),
+          noise_scale_w: new ort.Tensor('float32', new Float32Array([noiseScaleW]), [1]),
+          sid: new ort.Tensor('int64', BigInt64Array.from([BigInt(sid)]), [1]),
+        };
+
+        const out = await enqueueInference(() => session.run(feeds));
+        const rawPcm = out.y.data as Float32Array;
+        pcmChunks.push(
+          postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
+        );
+        const cleanTrimmedSent = sent.trim();
+        const isCommaEnd = /[，、；：,;:]\s*$/.test(cleanTrimmedSent);
+        const isExpressiveEnd = /[！？…!?]\s*$/.test(cleanTrimmedSent);
+        const tailPauseSec =
+          sIdx === sentences.length - 1
+            ? isCommaEnd
+              ? 0.045
+              : isExpressiveEnd
+              ? Math.min(0.2, Math.max(0.14, prosody.pauseSec))
+              : Math.min(0.14, Math.max(0.1, prosody.pauseSec * 0.75))
+            : Math.min(0.2, prosody.pauseSec);
+        pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
+        await new Promise((r) => window.setTimeout(r, 0));
       }
-      const phonemeIds =
-        isPinyinModel && config.phoneme_id_map
-          ? phonemizePinyin(sent, config.phoneme_id_map)
-          : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
-      if (!phonemeIds || phonemeIds.length === 0) continue;
+    } else {
+      const espeakVoice: string = config.espeak?.voice || 'cmn';
+      const baseNoiseCfg: number = config.inference?.noise_scale ?? 0.667;
+      const baseLengthCfg: number = (config.inference?.length_scale ?? 1.0) * 1.14;
+      const baseNoiseWCfg: number = config.inference?.noise_w ?? 0.8;
+      const isPinyinModel = config.phoneme_type === 'pinyin';
 
-      const cueForSent = params.isDialogue || sIdx === 0 ? params.contextCue : undefined;
-      const prosody = analyzeSentenceProsody(sent, params.isDialogue, cueForSent, runningMood);
-      if (prosody.mood !== 'neutral') runningMood = prosody.mood;
+      const baseNoise = isPinyinModel
+        ? Math.min(0.68, baseNoiseCfg * (params.expressiveness ?? 1.0))
+        : Math.min(0.7, baseNoiseCfg * (params.expressiveness ?? 1.02));
+      const baseNoiseW = isPinyinModel ? Math.min(0.55, baseNoiseWCfg * 0.95) : Math.min(0.8, baseNoiseWCfg * 0.96);
 
-      const sentPitch = params.pitchRatio * prosody.pitchScale;
-      const lengthScale = (baseLengthCfg / (effectiveSpeed * prosody.speedScale)) * sentPitch;
-      const noiseScale = Math.min(0.9, baseNoise + prosody.noiseBoost * 0.85);
-      const noiseW = Math.min(1.0, baseNoiseW + prosody.noiseWBoost * 0.85);
+      for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+        const sent = sentences[sIdx];
+        if (params.priority === 'low' && myEpoch !== synthesisEpoch) {
+          return new Blob([], { type: 'audio/wav' });
+        }
+        const phonemeIds =
+          isPinyinModel && config.phoneme_id_map
+            ? phonemizePinyin(sent, config.phoneme_id_map)
+            : await phonemizeEspeak(sent, espeakVoice === 'zh' ? 'cmn' : espeakVoice);
+        if (!phonemeIds || phonemeIds.length === 0) continue;
 
-      const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
-      const feeds: Record<string, ort.Tensor> = {
-        input: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
-        input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
-        scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
-      };
+        const cueForSent = params.isDialogue || sIdx === 0 ? params.contextCue : undefined;
+        const prosody = analyzeSentenceProsody(sent, params.isDialogue, cueForSent, runningMood);
+        if (prosody.mood !== 'neutral') runningMood = prosody.mood;
 
-      if (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0) {
-        feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(params.speakerId ?? 0)]), [1]);
+        const sentPitch = params.pitchRatio * prosody.pitchScale;
+        const lengthScale = (baseLengthCfg / (effectiveSpeed * prosody.speedScale)) * sentPitch;
+        const noiseScale = Math.min(0.9, baseNoise + prosody.noiseBoost * 0.85);
+        const noiseW = Math.min(1.0, baseNoiseW + prosody.noiseWBoost * 0.85);
+
+        const bigIds = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
+        const feeds: Record<string, ort.Tensor> = {
+          input: new ort.Tensor('int64', bigIds, [1, bigIds.length]),
+          input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(bigIds.length)]), [1]),
+          scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
+        };
+
+        if (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0) {
+          feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(params.speakerId ?? 0)]), [1]);
+        }
+
+        const out = await enqueueInference(() => session.run(feeds));
+        const rawPcm = out.output.data as Float32Array;
+        pcmChunks.push(
+          postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
+        );
+        const cleanTrimmedSent = sent.trim();
+        const isCommaEnd = /[，、；：,;:]\s*$/.test(cleanTrimmedSent);
+        const isExpressiveEnd = /[！？…!?]\s*$/.test(cleanTrimmedSent);
+        const tailPauseSec =
+          sIdx === sentences.length - 1
+            ? isCommaEnd
+              ? 0.045
+              : isExpressiveEnd
+              ? Math.min(0.2, Math.max(0.14, prosody.pauseSec))
+              : Math.min(0.14, Math.max(0.1, prosody.pauseSec * 0.75))
+            : Math.min(0.2, prosody.pauseSec);
+        pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
+        await new Promise((r) => window.setTimeout(r, 0));
       }
+    }
 
-      const out = await enqueueInference(() => session.run(feeds));
-      const rawPcm = out.output.data as Float32Array;
-      pcmChunks.push(
-        postProcessSentencePcm(rawPcm, sampleRate, sentPitch, params.dspProfile || 'none', prosody)
-      );
-      const isCommaEnd = /[，、；：,;:]\s*$/.test(sent.trim());
-      const tailPauseSec =
-        sIdx === sentences.length - 1
-          ? isCommaEnd
-            ? 0.05
-            : Math.min(0.095, prosody.pauseSec)
-          : Math.min(0.18, prosody.pauseSec);
-      pcmChunks.push(new Float32Array(Math.floor(sampleRate * tailPauseSec)));
-      await new Promise((r) => window.setTimeout(r, 0));
+    const total = pcmChunks.reduce((acc, c) => acc + c.length, 0);
+    if (total === 0) return new Blob([], { type: 'audio/wav' });
+    const merged = new Float32Array(total);
+    let off = 0;
+    for (const c of pcmChunks) {
+      merged.set(c, off);
+      off += c.length;
+    }
+    const wavBlob = new Blob([encodePcmToWavBuffer(limitPcmSoft(merged), sampleRate)], { type: 'audio/wav' });
+    const mainMs = Math.round(performance.now() - mainStartAt);
+    const audioSec = wavBlob.size > 44 ? Number(((wavBlob.size - 44) / 2 / sampleRate).toFixed(2)) : 0;
+    emitTelemetry('synth_main_done', {
+      modelId: normalizedModelId,
+      chars: cleanInput.length,
+      ms: mainMs,
+      wavBytes: wavBlob.size,
+      audioSec,
+      rtf: audioSec > 0 ? Number((mainMs / 1000 / audioSec).toFixed(3)) : undefined,
+    });
+    setMemCachedAudio(cacheKey, wavBlob);
+    void setIdbCachedAudio(cacheKey, wavBlob);
+    predecodeTtsBlob(wavBlob);
+    return wavBlob;
+  })();
+
+  inFlightSynthesis.set(cacheKey, synthPromise);
+  try {
+    return await synthPromise;
+  } finally {
+    if (inFlightSynthesis.get(cacheKey) === synthPromise) {
+      inFlightSynthesis.delete(cacheKey);
     }
   }
-
-  const total = pcmChunks.reduce((acc, c) => acc + c.length, 0);
-  if (total === 0) return new Blob([], { type: 'audio/wav' });
-  const merged = new Float32Array(total);
-  let off = 0;
-  for (const c of pcmChunks) {
-    merged.set(c, off);
-    off += c.length;
-  }
-  const wavBlob = new Blob([encodePcmToWavBuffer(limitPcmSoft(merged), sampleRate)], { type: 'audio/wav' });
-  const mainMs = Math.round(performance.now() - mainStartAt);
-  const audioSec = wavBlob.size > 44 ? Number(((wavBlob.size - 44) / 2 / sampleRate).toFixed(2)) : 0;
-  emitTelemetry('synth_main_done', {
-    modelId: normalizedModelId,
-    chars: cleanInput.length,
-    ms: mainMs,
-    wavBytes: wavBlob.size,
-    audioSec,
-    rtf: audioSec > 0 ? Number((mainMs / 1000 / audioSec).toFixed(3)) : undefined,
-  });
-  setMemCachedAudio(cacheKey, wavBlob);
-  void setIdbCachedAudio(cacheKey, wavBlob);
-  predecodeTtsBlob(wavBlob);
-  return wavBlob;
 }
 
 const isIOSDevice =

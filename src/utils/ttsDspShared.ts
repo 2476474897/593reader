@@ -103,6 +103,9 @@ const TONE_TO_BOPO: Record<number, string> = {
   0: '˙',
 };
 
+const REDUPLICATED_LIGHT_TONE_RE =
+  /^[看看想想说说听听笑笑摸摸拍拍走走坐坐聊聊等等问问管管歇歇喘喘试试瞧瞧瞅瞅摆摆摇摇点点转转爸妈爷奶婆哥姐弟妹叔婶姨太姑舅]$/;
+
 /** Context-aware Pinyin-to-Bopomofo tokenizer for vits-zh-hf-fanchen-C (add_blank = 1) */
 export function phonemizeFanchenBopomofo(
   text: string,
@@ -118,8 +121,29 @@ export function phonemizeFanchenBopomofo(
 
   const raw: number[] = [];
   const items = pinyin(normalized, { type: 'all', toneType: 'num', v: true });
+  const tones = items.map((it) => it.num);
 
-  for (const it of items) {
+  // 1. Reduplicated verb/kinship light tone (e.g. 看看 -> kàn kan, 爷爷 -> yé ye, 奶奶 -> nǎi nai)
+  for (let idx = 1; idx < items.length; idx++) {
+    if (
+      items[idx].isZh &&
+      items[idx - 1].isZh &&
+      items[idx].origin === items[idx - 1].origin &&
+      REDUPLICATED_LIGHT_TONE_RE.test(items[idx].origin)
+    ) {
+      tones[idx] = 5;
+    }
+  }
+
+  // 2. Mandarin Tone-3 sandhi within contiguous Chinese runs (e.g. 小远 -> xiáo yuǎn, 很好 -> hén hǎo)
+  for (let idx = 0; idx + 1 < items.length; idx++) {
+    if (items[idx].isZh && items[idx + 1].isZh && tones[idx] === 3 && tones[idx + 1] === 3) {
+      tones[idx] = 2;
+    }
+  }
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
     if (!it.isZh) {
       const id = FANCHEN_TOKEN_MAP[it.origin];
       if (id !== undefined) raw.push(id);
@@ -128,7 +152,7 @@ export function phonemizeFanchenBopomofo(
 
     let init = it.initial || '';
     let fin = (it.final || '').replace(/[0-5]$/, '').replace(/ü/g, 'v');
-    const toneSym = TONE_TO_BOPO[it.num] || 'ˉ';
+    const toneSym = TONE_TO_BOPO[tones[idx]] || 'ˉ';
 
     if (init === 'y') {
       init = '';
@@ -598,14 +622,14 @@ export function applyIntonationContour(
   return out.subarray(0, outIdx);
 }
 
-/** Studio broadcast soft-knee compressor + emotional dynamic gain */
+/** Natural audiobook mastering soft-knee compressor preserving syllable dynamic contrast */
 export function applyBroadcastCompressor(pcm: Float32Array, gainDb: number): Float32Array {
   const n = pcm.length;
   if (n === 0) return pcm;
   const out = new Float32Array(n);
-  const threshold = 0.28;
-  const slope = 1 - 1 / 2.6;
-  const makeup = 1.18 * Math.pow(10, gainDb / 20);
+  const threshold = 0.44;
+  const slope = 1 - 1 / 1.65;
+  const makeup = 1.08 * Math.pow(10, gainDb / 20);
   let env = 0;
 
   for (let i = 0; i < n; i++) {
@@ -677,7 +701,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'urgent',
-    re: /一边跑|急忙|连忙|赶紧|快跑|快走|小心|危险|救命|别动|来不及|冲|猛冲|狂奔|大喊|高喊|疾呼|急切|慌忙|仓皇|火速|快点|动手|躲开|别碰|边跑边喊|焦急|喘着粗气/g,
+    re: /一边跑|急忙|连忙|赶紧|快跑|快走|小心|危险|救命|别动|来不及|冲|猛冲|狂奔|大喊|高喊|疾呼|急切|慌忙|仓皇|火速|快点|动手|躲开|别碰|边跑边喊|焦急|喘着粗气|大声喊|高声喊|心急|催促|快些/g,
     weight: 1.45,
   },
   {
@@ -687,7 +711,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'happy',
-    re: /笑道|微笑|哈哈|嘿嘿|呵呵|嘻嘻|开心|高兴|愉悦|爽朗|打趣|调侃|逗|笑吟吟|嘴角上扬|眉眼弯弯|喜滋滋|欣喜|不错|挺好|欢迎|幽默|乐呵呵|噗嗤|笑了起来|笑了笑|忍俊不禁|眉开眼笑|开怀|乐了|有趣|玩笑|妙手回春|虚怀若谷|挺甜|真好|哟/g,
+    re: /笑道|微笑|哈哈|嘿嘿|呵呵|嘻嘻|开心|高兴|愉悦|爽朗|打趣|调侃|逗|笑吟吟|嘴角上扬|眉眼弯弯|喜滋滋|欣喜|不错|挺好|欢迎|幽默|乐呵呵|噗嗤|笑了起来|笑了笑|忍俊不禁|眉开眼笑|开怀|乐了|有趣|玩笑|妙手回春|虚怀若谷|挺甜|真好|哟|赞扬|夸赞|称赞|夸奖|满意|欣慰|乐呵|爽快/g,
     weight: 1.3,
   },
   {
@@ -697,7 +721,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'sad',
-    re: /红着眼|眼眶|哽咽|抽泣|落泪|眼泪|哭|泪水|泪光|叹道|叹息|哀|悲|伤心(?!个屁)|难过|痛苦|惨然|凄然|心酸|委屈|失望|绝望|后悔|对不起|愧疚|抱歉|罢了|算了|无奈|可惜|苦笑|垂眸|低头沉默|叹了口气|长叹|深深叹|困死了|累死了|没精神|叹气|无可奈何|懒得挣扎|疲惫|黯然|落寞|情感不顺/g,
+    re: /红着眼|眼眶|哽咽|抽泣|落泪|眼泪|哭|泪水|泪光|叹道|叹息|哀|悲|伤心(?!个屁)|难过|痛苦|惨然|凄然|心酸|委屈|失望|绝望|后悔|对不起|愧疚|抱歉|罢了|算了|无奈|可惜|苦笑|垂眸|低头沉默|叹了口气|长叹|深深叹|困死了|累死了|没精神|叹气|无可奈何|懒得挣扎|疲惫|黯然|落寞|情感不顺|憔悴|没办法|人老了|休息不好|累了/g,
     weight: 1.5,
   },
   {
@@ -712,7 +736,7 @@ const MOOD_LEXICONS: Array<{ mood: Exclude<SentenceMood, 'neutral'>; re: RegExp;
   },
   {
     mood: 'tense',
-    re: /诡异|阴冷|毛骨悚然|不对劲|心头一紧|后背发凉|阴影|屏住呼吸|僵住|惨白|死寂|颤抖|心跳|别回头|跟上|恐怖|阴森|窒息|杀气|刺骨|悚然|寒意|汗毛倒竖|惊恐|发抖|惶恐|忐忑|不安|局促|语无伦次|一愣|心虚|紧张/g,
+    re: /诡异|阴冷|毛骨悚然|不对劲|心头一紧|后背发凉|阴影|屏住呼吸|僵住|惨白|死寂|颤抖|心跳|别回头|跟上|恐怖|阴森|窒息|杀气|刺骨|悚然|寒意|汗毛倒竖|惊恐|发抖|惶恐|忐忑|不安|局促|语无伦次|一愣|心虚|紧张|警觉|警惕|沉重|压抑|异常/g,
     weight: 1.45,
   },
   {
@@ -854,122 +878,124 @@ export function analyzeSentenceProsody(
   const naturalPitchJitter = (h2 - 0.5) * 0.02; // +-1.0%
   const naturalPauseJitter = (h1 - 0.5) * 0.04;
 
-  let noiseBoost = isDialogue ? 0.09 : 0.03;
-  let noiseWBoost = isDialogue ? 0.08 : 0.03;
-  let speedScale = 1.0 + naturalSpeedJitter;
+  let noiseBoost = isDialogue ? 0.12 : 0.04;
+  let noiseWBoost = isDialogue ? 0.13 : 0.05;
+  let speedScale = (isDialogue ? 1.025 : 1.0) + naturalSpeedJitter;
   let pitchScale = 1.0 + naturalPitchJitter;
-  let midPitchArch = 1.0 + (isDialogue ? 0.014 : 0.008) * (h2 - 0.3);
-  let endPitchBend = isCommaClause ? 1.01 : 0.985;
-  let gainDb = isDialogue ? 0.4 : 0.0;
+  let midPitchArch = isDialogue
+    ? 1.018 + 0.01 * (h2 - 0.3)
+    : 1.006 + 0.008 * (h2 - 0.3);
+  let endPitchBend = isCommaClause ? 1.012 : isDialogue ? 0.992 : 0.98;
+  let gainDb = isDialogue ? 0.5 : 0.0;
   let pauseSec = (isCommaClause ? 0.095 : 0.165) + naturalPauseJitter;
   let punctuationHint: '！' | '？' | '…' | undefined;
 
   switch (bestMood) {
     case 'angry':
-      noiseBoost += 0.18 * intensity;
-      noiseWBoost += 0.14 * intensity;
-      speedScale = 1.06 + 0.06 * intensity;
-      pitchScale = 1.035 + 0.025 * intensity;
-      midPitchArch = 1.03;
-      endPitchBend = 1.028;
-      gainDb += 2.2 * intensity;
-      pauseSec = isCommaClause ? 0.1 : 0.21;
+      noiseBoost += 0.19 * intensity;
+      noiseWBoost += 0.15 * intensity;
+      speedScale = 1.08 + 0.07 * intensity;
+      pitchScale = 1.04 + 0.03 * intensity;
+      midPitchArch = 1.045;
+      endPitchBend = 1.035;
+      gainDb += 2.8 * intensity;
+      pauseSec = isCommaClause ? 0.08 : 0.18;
       if (isDialogue && intensity >= 0.65) punctuationHint = '！';
       break;
     case 'urgent':
-      noiseBoost += 0.16 * intensity;
-      noiseWBoost += 0.14 * intensity;
-      speedScale = 1.08 + 0.06 * intensity;
-      pitchScale = 1.025 + 0.02 * intensity;
-      midPitchArch = 1.028;
-      endPitchBend = 1.02;
-      gainDb += 1.7 * intensity;
-      pauseSec = isCommaClause ? 0.08 : 0.14;
+      noiseBoost += 0.17 * intensity;
+      noiseWBoost += 0.15 * intensity;
+      speedScale = 1.1 + 0.07 * intensity;
+      pitchScale = 1.03 + 0.025 * intensity;
+      midPitchArch = 1.04;
+      endPitchBend = 1.025;
+      gainDb += 2.1 * intensity;
+      pauseSec = isCommaClause ? 0.07 : 0.14;
       if (isDialogue && intensity >= 0.68) punctuationHint = '！';
       break;
     case 'excited':
-      noiseBoost += 0.15 * intensity;
-      noiseWBoost += 0.13 * intensity;
-      speedScale = 1.04 + 0.04 * intensity;
-      pitchScale = 1.03 + 0.02 * intensity;
-      midPitchArch = 1.032;
-      endPitchBend = 1.035;
-      gainDb += 1.4 * intensity;
-      pauseSec = isCommaClause ? 0.095 : 0.18;
+      noiseBoost += 0.16 * intensity;
+      noiseWBoost += 0.14 * intensity;
+      speedScale = 1.05 + 0.05 * intensity;
+      pitchScale = 1.038 + 0.025 * intensity;
+      midPitchArch = 1.045;
+      endPitchBend = 1.045;
+      gainDb += 1.8 * intensity;
+      pauseSec = isCommaClause ? 0.09 : 0.17;
       if (isDialogue && intensity >= 0.65) punctuationHint = '！';
       break;
     case 'happy':
-      noiseBoost += 0.12 * intensity;
-      noiseWBoost += 0.11 * intensity;
-      speedScale = 1.02 + 0.02 * intensity;
-      pitchScale = 1.022 + 0.015 * intensity;
-      midPitchArch = 1.025;
-      endPitchBend = 1.022;
-      gainDb += 0.7 * intensity;
+      noiseBoost += 0.14 * intensity;
+      noiseWBoost += 0.13 * intensity;
+      speedScale = 1.03 + 0.03 * intensity;
+      pitchScale = 1.028 + 0.02 * intensity;
+      midPitchArch = 1.035;
+      endPitchBend = 1.03;
+      gainDb += 1.0 * intensity;
       pauseSec = isCommaClause ? 0.09 : 0.16;
       break;
     case 'question':
-      noiseBoost += 0.12 * intensity;
-      noiseWBoost += 0.11 * intensity;
-      speedScale = 0.99;
-      pitchScale = 1.012;
-      midPitchArch = 1.015;
-      endPitchBend = 1.06 + 0.02 * intensity;
-      pauseSec = isCommaClause ? 0.1 : 0.21;
-      if (isDialogue && intensity >= 0.68) punctuationHint = '？';
+      noiseBoost += 0.13 * intensity;
+      noiseWBoost += 0.12 * intensity;
+      speedScale = 1.0;
+      pitchScale = 1.015;
+      midPitchArch = 1.02;
+      endPitchBend = 1.075 + 0.025 * intensity;
+      pauseSec = isCommaClause ? 0.09 : 0.2;
+      if (isDialogue && intensity >= 0.58) punctuationHint = '？';
       break;
     case 'sad':
-      noiseBoost += 0.07 * intensity;
-      noiseWBoost += 0.06 * intensity;
-      speedScale = 0.88 - 0.06 * intensity;
-      pitchScale = 0.975 - 0.012 * intensity;
-      midPitchArch = 0.988;
-      endPitchBend = 0.948;
-      gainDb -= 2.2 * intensity;
-      pauseSec = isCommaClause ? 0.145 : 0.29;
+      noiseBoost += 0.08 * intensity;
+      noiseWBoost += 0.07 * intensity;
+      speedScale = 0.85 - 0.06 * intensity;
+      pitchScale = 0.968 - 0.015 * intensity;
+      midPitchArch = 0.982;
+      endPitchBend = 0.935;
+      gainDb -= 2.8 * intensity;
+      pauseSec = isCommaClause ? 0.12 : 0.24;
       if (isDialogue && intensity >= 0.72) punctuationHint = '…';
       break;
     case 'tender':
-      noiseBoost += 0.08 * intensity;
-      noiseWBoost += 0.07 * intensity;
-      speedScale = 0.91 - 0.03 * intensity;
-      pitchScale = 1.012;
-      midPitchArch = 1.014;
-      endPitchBend = 0.982;
-      gainDb -= 0.9 * intensity;
-      pauseSec = isCommaClause ? 0.12 : 0.22;
+      noiseBoost += 0.09 * intensity;
+      noiseWBoost += 0.08 * intensity;
+      speedScale = 0.89 - 0.03 * intensity;
+      pitchScale = 1.015;
+      midPitchArch = 1.02;
+      endPitchBend = 0.975;
+      gainDb -= 1.2 * intensity;
+      pauseSec = isCommaClause ? 0.1 : 0.2;
       break;
     case 'whisper':
       noiseBoost += 0.05;
       noiseWBoost += 0.06;
-      speedScale = 0.9 - 0.04 * intensity;
-      pitchScale = 0.982;
-      midPitchArch = 0.994;
-      endPitchBend = 0.968;
-      gainDb -= 3.8 * intensity;
-      pauseSec = isCommaClause ? 0.13 : 0.24;
+      speedScale = 0.88 - 0.04 * intensity;
+      pitchScale = 0.978;
+      midPitchArch = 0.99;
+      endPitchBend = 0.958;
+      gainDb -= 4.5 * intensity;
+      pauseSec = isCommaClause ? 0.11 : 0.22;
       if (isDialogue && intensity >= 0.72) punctuationHint = '…';
       break;
     case 'tense':
-      noiseBoost += 0.11 * intensity;
-      noiseWBoost += 0.09 * intensity;
-      speedScale = 0.93 - 0.03 * intensity;
-      pitchScale = 0.978;
-      midPitchArch = 0.99;
-      endPitchBend = 0.962;
-      gainDb -= 1.4 * intensity;
-      pauseSec = isCommaClause ? 0.14 : 0.26;
+      noiseBoost += 0.12 * intensity;
+      noiseWBoost += 0.1 * intensity;
+      speedScale = 0.91 - 0.04 * intensity;
+      pitchScale = 0.972;
+      midPitchArch = 0.985;
+      endPitchBend = 0.955;
+      gainDb -= 1.8 * intensity;
+      pauseSec = isCommaClause ? 0.11 : 0.22;
       if (isDialogue && intensity >= 0.75) punctuationHint = '…';
       break;
     case 'cold':
       noiseBoost += 0.04;
       noiseWBoost += 0.05;
-      speedScale = 0.95;
-      pitchScale = 0.965 - 0.01 * intensity;
-      midPitchArch = 0.992;
-      endPitchBend = 0.964;
-      gainDb += 0.3;
-      pauseSec = isCommaClause ? 0.11 : 0.22;
+      speedScale = 0.93;
+      pitchScale = 0.958 - 0.012 * intensity;
+      midPitchArch = 0.99;
+      endPitchBend = 0.955;
+      gainDb += 0.4;
+      pauseSec = isCommaClause ? 0.1 : 0.2;
       break;
     default:
       break;

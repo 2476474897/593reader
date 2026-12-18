@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -491,6 +492,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const ttsSessionIdRef = useRef(0);
   const ttsRateRef = useRef(ttsRate);
   const ttsResumeRef = useRef(book.ttsResume);
+  const devLoggerRef = useRef<{
+    push: (event: string, data?: Record<string, any>) => void;
+    flush: (useBeacon?: boolean) => void;
+    dispose: () => void;
+  } | null>(null);
+  const lastAudioEndedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    let cancelled = false;
+    let logger: {
+      push: (event: string, data?: Record<string, any>) => void;
+      flush: (useBeacon?: boolean) => void;
+      dispose: () => void;
+    } | null = null;
+    void import('../../../testHtml/devTtsLogger')
+      .then(({ createDevTtsLogger }) => {
+        if (cancelled) return;
+        logger = createDevTtsLogger('reader_app', { bookTitle: book.title });
+        devLoggerRef.current = logger;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      logger?.dispose();
+      if (devLoggerRef.current === logger) devLoggerRef.current = null;
+    };
+  }, [book.id, book.title]);
 
   useEffect(() => {
     ttsRateRef.current = ttsRate;
@@ -1320,6 +1349,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const shouldPersist = options?.persistResume !== false;
     const totalChapterSegments = Math.max(1, startOffset + segments.length);
 
+    if (import.meta.env.DEV) {
+      lastAudioEndedAtRef.current = null;
+      devLoggerRef.current?.push('playback_session_start', {
+        chapterIndex: playChapterIdx,
+        startOffset,
+        segmentCount: segments.length,
+        rate: ttsRateRef.current,
+        multiRole: ttsConfig.multiRoleEnabled !== false && charVoices.length > 1,
+      });
+    }
+
     prewarmTtsModelsForSegments(segments);
 
     const prefetchMap = new Map<number, Promise<Blob | null>>();
@@ -1387,6 +1427,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           schedulePrefetch(i + ahead, 'low');
         }
 
+        const waitStart = import.meta.env.DEV ? performance.now() : 0;
         let hintTimer: number | undefined;
         if (sessionId === ttsSessionIdRef.current) {
           hintTimer = window.setTimeout(() => {
@@ -1411,10 +1452,41 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }
         if (ttsAbortRef.current || sessionId !== ttsSessionIdRef.current) break;
 
+        if (import.meta.env.DEV) {
+          const waitMs = Math.round(performance.now() - waitStart);
+          const gapMs =
+            lastAudioEndedAtRef.current !== null
+              ? Math.round(performance.now() - lastAudioEndedAtRef.current)
+              : null;
+          const blobBytes = preparedBlob ? preparedBlob.size : 0;
+          devLoggerRef.current?.push('segment_ready', {
+            chapterIndex: playChapterIdx,
+            segIdx: absSegIdx,
+            speaker: seg.speaker,
+            mood: seg.mood || 'neutral',
+            chars: seg.text.length,
+            waitMs,
+            gapMs,
+            blobBytes,
+            isStall: (gapMs ?? 0) > 300 || waitMs > 300,
+            textPreview: seg.text.slice(0, 24),
+          });
+        }
+
+        const playStartedAt = import.meta.env.DEV ? performance.now() : 0;
         if (preparedBlob && preparedBlob.size > 44) {
           await playPreparedTtsBlob(preparedBlob);
         } else if (preparedBlob === null) {
           await speakWithSystemMandarinFallback(seg.text, preset, ttsRateRef.current, voices);
+        }
+        if (import.meta.env.DEV) {
+          const playMs = Math.round(performance.now() - playStartedAt);
+          devLoggerRef.current?.push('segment_play_done', {
+            chapterIndex: playChapterIdx,
+            segIdx: absSegIdx,
+            playMs,
+          });
+          lastAudioEndedAtRef.current = performance.now();
         }
       }
 
@@ -1476,6 +1548,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsBarVisible(true);
     setCurrentMood('neutral');
     setTtsStatusHint('');
+    if (import.meta.env.DEV) {
+      devLoggerRef.current?.push('playback_pause', { chapterIndex: chapterIdx });
+      devLoggerRef.current?.flush(false);
+    }
   };
 
   const stopAndHideTtsBar = () => {
@@ -1490,6 +1566,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setTtsStatusHint('');
     setActiveTtsHighlight(null);
     lastHighlightedIdxRef.current = -1;
+    if (import.meta.env.DEV) {
+      devLoggerRef.current?.push('playback_stop', { chapterIndex: chapterIdx });
+      devLoggerRef.current?.flush(false);
+    }
   };
 
   const startTtsAt = async (targetChapIdx: number, targetSegIdx: number) => {
